@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<items gfxroot="gfx/items/" version="1">
+    <active
+        id="1000"
+        name="Fusion Bolt"
+        description="Crash the sky with lightning."
+        gfx="collectibles_fusionbolt.png"
+        maxcharges="600"
+        chargetype="timed" />
+</items>

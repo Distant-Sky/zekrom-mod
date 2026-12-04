@@ -1,0 +1,13 @@
+# This repository tracks only the mod itself (mod/).
+# Everything else in the workspace stays local: agent notes and handoff docs
+# (.dsh/, HANDOFF_*.md), static-check tooling (tools/, including node_modules),
+# artwork sources (art/), release zips and backups.
+#
+# `*` excludes everything, then mod/ is re-included. The order matters: git
+# cannot re-include a file whose parent directory is still excluded, so the
+# directory itself has to be re-included before its contents.
+*
+!mod/
+!mod/**
+!.gitignore
+!.gitattributes

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<players root="gfx/characters/costumes/" portraitroot="gfx/ui/stage/" nameimageroot="gfx/ui/boss/">
+    <player
+        name="Zekrom"
+        skin="character_zekrom.png"
+        hp="0"
+        blackhearts="6"
+        items="63"
+        trinket="100"
+        portrait="playerportrait_zekrom.png"
+        nameimage="playername_zekrom.png" />
+</players>

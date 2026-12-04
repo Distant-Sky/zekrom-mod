@@ -1,0 +1,4534 @@
+--[[
+================================================================================
+ Zekrom (捷克罗姆) — The Binding of Isaac: Repentance+
+ Requires REPENTOGON for a few extended attributes, every use is pcall-guarded.
+
+ Art assets (PNG / ANM2 / XML layouts) are used verbatim from resources.zip.
+================================================================================
+]]
+
+local mod = RegisterMod("Zekrom", 1)
+
+-- ============================================================ constants
+local ZEKROM_NAME   = "Zekrom"
+local BOLT_NAME     = "Fusion Bolt"
+local SWING_NAME    = "ZekromSwing"
+
+local ID_BIRTHRIGHT   = 619
+local ID_BATTERY      = 63
+local TRINKET_BULB    = 100
+local ID_BATTERY_PACK = 603
+local ID_VOLT         = 647
+local ID_CABLES       = 520
+local DYNAMIC_MAX_ACTIVES = {
+    [286] = true, -- Blank Card
+    [489] = true, -- D Infinity
+    [263] = true, -- Clear Rune
+    [348] = true, -- Placebo
+}
+local ONE_SHOT_ACTIVES = {
+    [585] = true, -- Alabaster Box
+    [490] = true, -- Eden's Soul
+}
+local FAMILIAR_INCUBUS = 80       -- EntityType.ENTITY_FAMILIAR (3), variant 80
+local FAMILIAR_TWISTED_PAIR = 235 -- EntityType.ENTITY_FAMILIAR (3), variant 235, subtypes 0/1
+local FAMILIAR_SMALL_BLOOD_CLOT = 238
+local FAMILIAR_CAINS_EYE = 76
+local ID_SPIRIT_SWORD = 579
+local ID_LOST_CONTACT = 213
+local ID_TECH         = 68
+local ID_POP          = 261
+local ID_LEAD_PENCIL  = 444
+local ID_LOKI_HORNS   = 87
+local ID_JACOBS_LADDER = 494
+local ID_HEAD_KEEPER = 429
+local ID_EYE_GREED   = 450
+local ID_MOMS_EYE    = 55
+local ID_CAINS_EYE   = 319
+local ID_TRISAGION   = 533
+local ID_EYE_TUMOR   = 558
+local ID_CURSE_EYE   = 316
+local TRINKET_FOUND_SOUL = 180
+-- Tear-replacement items that suppress Ipecac's raw +40 / x0.33 stats.
+local IPECAC_STAT_OVERRIDES = {
+    [52] = true,  -- Dr. Fetus
+    [68] = true,  -- Technology
+    [114] = true, -- Mom's Knife
+    [118] = true, -- Brimstone
+    [168] = true, -- Epic Fetus
+    [329] = true, -- Tech X
+    [579] = true, -- Spirit Sword
+    [678] = true, -- Caesarean Section
+}
+
+local ID_IPECAC       = 149
+local ID_BRIMSTONE    = 118
+local ID_MAW          = 399
+local ID_ATHAME       = 408
+
+local ENERGY_MAX      = 99
+local BASE_REACH      = 70
+local BASE_TEAR_RANGE = 260
+local INITIAL_TEAR_RANGE = 140 -- 3.5 panel range
+local FLOOR_TEAR_RANGE = 260   -- actual claw range floor: 6.5 panel
+local MIN_REACH       = 35 -- +25 hit margin = 60 px (1.5 tiles) final range
+local PICKUP_BATTERY  = 90 -- PickupVariant.PICKUP_LIL_BATTERY (all battery pickups)
+local RUNTIME_COSTUME_FIX = false -- body is rendered from the anm2
+local DRAW_ANM2 = "gfx/characters/costume_zekrom.anm2"
+local HAVE_ANIM = {}
+for _, d in ipairs({ "Down", "Up", "Left", "Right" }) do
+    HAVE_ANIM["Head" .. d] = true
+    HAVE_ANIM["Walk" .. d] = true
+    HAVE_ANIM["Head" .. d .. "Shoot"] = true
+    HAVE_ANIM["Head" .. d .. "ShootB"] = true
+    HAVE_ANIM["Head" .. d .. "Charge"] = true
+    HAVE_ANIM["Head" .. d .. "ChargeFull"] = true
+    HAVE_ANIM["Head" .. d .. "FireStart"] = true
+    HAVE_ANIM["Head" .. d .. "Fire"] = true
+    HAVE_ANIM["Head" .. d .. "FireEnd"] = true
+end
+HAVE_ANIM["Hurt"] = true
+HAVE_ANIM["Death"] = true
+HAVE_ANIM["Dead"] = true
+HAVE_ANIM["WakeUp"] = true
+
+-- ============================================================ globals (resolved at runtime)
+local playerType   = nil
+local boltId       = 0
+local swingVariant = 0
+
+mod.energy        = {}   -- [controller] = energy
+mod.tearVolley    = {}   -- [controller] = {player, frame, dirs}
+mod.knifeVolley   = {}   -- [controller] = {count, dir, player, frame}
+mod.knifeDots     = {}
+mod.momKnifeMode  = {}
+mod.spiritSwordMode = {}
+mod.momKnifeCount = {}
+mod.clawNextFire  = {}
+mod.c531Shots     = {}
+mod.jacobWaves    = {}
+mod.bombBursts    = {}
+mod.mawCharge     = {}
+mod.startEnergy   = 0
+mod.energyApplied = {}
+mod.lastSavedEnergy = nil
+mod.lastKnownEnergy = 0
+mod.activeTotalSeen = {}
+mod.bumChargeGuard = {}
+mod.voltDamage    = {}   -- [controller] = accumulated 4.5 Volt damage
+mod.voltThreshold = {}
+mod.clearRoom     = nil
+mod.clearWas      = false
+mod.clearGranted  = {}
+mod.roomChargeStart = {}
+mod.preClearCharge = {}
+mod.lastChargeGainFrame = {}
+mod.greedWave     = nil
+mod.boltInitialized = {}
+mod.boltFirstUsed = {}
+mod.boltRoomIdx = {}
+mod.boltLadderActive = {}
+mod.continuedRun = false
+mod.cacheFrame = -1
+mod.cacheEntities = nil
+mod.cacheGrids = nil
+mod.initDone      = {}
+mod.playerPtr     = {}
+mod.pendingSetup  = {}   -- [controller] = wait a few frames before granting items
+mod.sizeApplied   = {}
+mod.sizeValue     = {}
+mod.sizeMod       = {}
+mod.sizeInit      = {}
+mod.lastSize      = {}
+mod.lastSpriteScale = {}
+mod.rebaseUntil   = {}
+mod.statBase      = {}   -- [controller] = {damage=, range=, ...} before our cache edit
+mod.statApplied   = {}   -- [controller] = {damage=, range=, ...} after our cache edit
+mod.lastShotSpeed = {}
+mod.lastTotal     = {}   -- [controller] = charges + energy (for bulb refresh)
+mod.batteryCount  = {}
+mod.batteryIds    = nil
+mod.batteryTrinketIds = nil
+mod.packCount     = {}
+mod.killCount     = {}
+mod.costumeFixed  = {}
+mod.costumeSprites = {}
+mod.bodySprites   = {}
+mod.drawSprites   = {}
+mod.currentAnim   = {}
+mod.deathStart    = {}
+mod.hangedBuffUntil = {}
+mod.clawKillMarks = {}
+mod.lingeringClaws = {}
+mod.choc          = {}
+mod.chocLastDir   = {}
+mod.curseEye      = {}
+mod.curseEyeQueue = {}
+mod.curseEyeLastDir = {}
+mod.hourglassReset = {}
+mod.pendingRoomCharge = {}
+mod.pendingBulbRefresh = {}
+mod.pendingOneShotCharge = {}
+mod.DEBUG_LOG = false
+mod.endingGuard = false
+mod.pendingNightmareEnding = false
+mod.tearsDisabled = {}
+mod.techLaserDisabled = {}
+mod.clawSoundId = nil
+mod.cameraShootHeld = {}
+mod.trisagionMode = {}
+mod.bodyFrame     = {}
+mod.renderTick    = 0
+mod.renderDrawn   = {}
+mod.transitionBodyFrame = {}
+mod.bodyDrawnFrame = {}
+mod.lastPostRenderFrame = -100
+mod.attackUntil   = {}
+mod.attackStart   = {}
+mod.attackLife    = {}
+mod.attackDir     = {}
+mod.attackAnim    = {}
+mod.clawToggle    = {}
+mod.lastHp        = {}
+mod.hurtStart     = {}
+mod.hurtUntil     = {}
+mod.fusionEnsured = {}
+mod.cosmeticTick  = {}
+mod.rings         = {}   -- [controller] = {pos, radius, untilFrame}
+mod.swingState    = {}   -- [ptrHash]  = {frames}
+mod.runSerial     = 0
+
+-- ============================================================ helpers
+local function safe(fn, ...)
+    local ok, a, b, c, d = pcall(fn, ...)
+    if ok then return a, b, c, d end
+    return nil
+end
+
+function mod:Log(...)
+    if not self.DEBUG_LOG then return end
+    local parts = {}
+    for i = 1, select("#", ...) do
+        parts[#parts + 1] = tostring((select(i, ...)))
+    end
+    safe(Isaac.DebugString, "[Zekrom] " .. table.concat(parts, " "))
+end
+
+function mod:ResolveTypes()
+    local pt = safe(Isaac.GetPlayerTypeByName, ZEKROM_NAME, false)
+    if pt and pt ~= 0 then playerType = pt end
+    local bid = safe(Isaac.GetItemIdByName, BOLT_NAME)
+    if bid and bid ~= 0 then boltId = bid end
+    local sv = safe(Isaac.GetEntityVariantByName, SWING_NAME)
+    if sv and sv ~= 0 then swingVariant = sv end
+    return playerType, boltId, swingVariant
+end
+
+function mod:IsZekrom(player)
+    if not player or not player:Exists() then return false end
+    if not playerType then self:ResolveTypes() end
+    if not playerType then return false end
+    return player:GetPlayerType() == playerType
+end
+
+local function cid(player)
+    if not player then return 0 end
+    local game = Game()
+    if game then
+        local target = GetPtrHash(player)
+        for i = 0, game:GetNumPlayers() - 1 do
+            local p = Isaac.GetPlayer(i)
+            if p and GetPtrHash(p) == target then return i end
+        end
+    end
+    return player.ControllerIndex or 0
+end
+
+local function getCharge(player, slot)
+    local n = safe(function() return player:GetActiveCharge(slot) end)
+    if n == nil then n = safe(function() return player:GetActiveCharge() end) end
+    return n or 0
+end
+
+local function getMaxCharge(player, slot)
+    local n = safe(function() return player:GetActiveMaxCharge(slot) end)
+    if n == nil then n = safe(function() return player:GetActiveMaxCharge() end) end
+    return n or 0
+end
+
+local function getBatteryCharge(player, slot)
+    if not safe(function() return player:HasCollectible(63) end) then return 0 end
+    local desc = safe(function() return player:GetActiveItemDesc(slot) end)
+    local n = desc and safe(function() return desc.BatteryCharge end)
+    return n or 0
+end
+
+local function setBatteryCharge(player, slot, value)
+    if not safe(function() return player:HasCollectible(63) end) then return false end
+    local desc = safe(function() return player:GetActiveItemDesc(slot) end)
+    if not desc then return false end
+    local ok = pcall(function() desc.BatteryCharge = value end)
+    return ok
+end
+
+local function getDescMaxCharge(player, slot)
+    local desc = safe(function() return player:GetActiveItemDesc(slot) end)
+    local n = desc and safe(function() return desc.MaxCharge end)
+    return n
+end
+
+local function getActiveItem(player, slot)
+    return safe(function() return player:GetActiveItem(slot) end)
+end
+
+function mod:GetBoltSlot(player)
+    if not boltId then self:ResolveTypes() end
+    if not boltId then return nil end
+    local pocketSlot = ActiveSlot and ActiveSlot.SLOT_POCKET or 2
+    if getActiveItem(player, pocketSlot) == boltId then return pocketSlot end
+    if getActiveItem(player, 0) == boltId then return 0 end
+    return nil
+end
+
+function mod:GetMainActive(player)
+    return getActiveItem(player, 0) or 0
+end
+
+function mod:IsMainActiveFull(player)
+    local item = self:GetMainActive(player)
+    if item == 0 then return true end
+    local base = self:GetBaseMaxCharge(player, 0)
+    if base <= 0 then return true end
+    if getCharge(player, 0) < base then return false end
+    if safe(function() return player:HasCollectible(ID_BATTERY) end) then
+        return getBatteryCharge(player, 0) >= base
+    end
+    return true
+end
+
+function mod:TechXBlocksShotSpeed(player)
+    if not player or safe(function() return player:HasCollectible(395) end) ~= true then
+        return false
+    end
+    -- Tech X is "covered" by these attack modes; in those cases the energy
+    -- shot-speed bonus is allowed again.
+    for _, id in ipairs({ 52, 168, 579, 678 }) do
+        if safe(function() return player:HasCollectible(id) end) == true then
+            return false
+        end
+    end
+    return true
+end
+
+function mod:HasC531Override(player)
+    if self:HasClawOverride(player) then return true end
+    return safe(function() return player:HasCollectible(114) end) == true
+        or safe(function() return player:HasCollectible(579) end) == true
+end
+
+function mod:HasC531FireRateRemoval(player)
+    if safe(function() return player:HasCollectible(531) end) ~= true then return false end
+    if self:HasC531Override(player) then return false end
+    return safe(function() return player:HasCollectible(149) end) == true
+        or safe(function() return player:HasCollectible(229) end) == true
+end
+
+function mod:HasClawOverride(player)
+    if not player then return false end
+    for _, id in ipairs({ 678, 52, 168, 118, 329 }) do
+        if safe(function() return player:HasCollectible(id) end) then return true end
+    end
+    return false
+end
+
+function mod:IsTimedActive(player, slot)
+    local item = getActiveItem(player, slot)
+    if not item or item == 0 then return false end
+    local cfg = safe(function() return Isaac.GetItemConfig():GetCollectible(item) end)
+    if not cfg then return false end
+    if ItemConfigChargeType and ItemConfigChargeType.TIMED
+        and safe(function() return cfg.ChargeType == ItemConfigChargeType.TIMED end) then
+        return true
+    end
+    -- Some custom/vanilla 10s actives have a large frame count but do not
+    -- expose ChargeType; normal charge counts never reach 30.
+    local maxCharges = safe(function() return cfg.MaxCharges end) or 0
+    return maxCharges >= 30
+end
+
+-- One "charge point" is one full bar. Timed actives store their bar length
+-- (e.g. 600 frames) in the charge field, so one point must add a whole bar.
+function mod:GetChargeUnit(player, slot)
+    if self:IsTimedActive(player, slot) then
+        return math.max(1, self:GetBaseMaxCharge(player, slot))
+    end
+    return 1
+end
+
+-- b: charge contributed by The Battery in the main active slot. For
+-- time-charged items this extra bar is binary (0 when not full, 1 when full).
+function mod:GetBatteryCharge(player)
+    local item = self:GetMainActive(player)
+    if item == 0 then return 0 end
+    if not safe(function() return player:HasCollectible(ID_BATTERY) end) then return 0 end
+    local base = self:GetBaseMaxCharge(player, 0)
+    if base <= 0 then return 0 end
+    local b = getBatteryCharge(player, 0)
+    if self:IsTimedActive(player, 0) then
+        -- Time-charged items store a large raw battery value; for the bulb
+        -- passive it is a binary extra bar: 0 while charging, 1 when full.
+        return (b >= base) and 1 or 0
+    end
+    if b > base + 2 then
+        self:Log("battery raw=" .. tostring(b) .. " base=" .. tostring(base)
+            .. " item=" .. tostring(item) .. " not timed")
+    end
+    return math.max(0, math.min(base, b))
+end
+
+function mod:GetBulbCharge(player)
+    return self:GetBatteryCharge(player)
+end
+
+-- Cap is only open when there is no main active, or the main active is full
+-- (normal charge and The Battery's extra charge both full).
+function mod:GetEnergyCap(player)
+    -- Locked cap: 8 + 4*x, or 16 + 8*x with Birthright.
+    -- Charging an active only spends energy; it never changes the cap.
+    local x = math.max(0, self:CountBatteryItems(player) or 0)
+    if self:HasBirthright(player) then
+        return 16 + 8 * x
+    end
+    return 8 + 4 * x
+end
+
+function mod:GetSize(player)
+    local s = safe(function() return player.SpriteScale.X end) or 1.0
+    if s <= 0 then s = 1.0 end
+    return s
+end
+
+-- x = number of net size-ups. Initial +1 (the character is 1.15x), then each
+-- visible size change from items counts +1 / -1, clamped as in the old mod.
+function mod:GetSizeMod(player)
+    local x = self.sizeMod[cid(player)] or 1
+    return math.max(-5, math.min(20, x))
+end
+
+function mod:ApplyInitialSize(player)
+    local key = cid(player)
+    if self.sizeInit[key] then return end
+    self.sizeInit[key] = true
+
+    local cur = safe(function() return player.SpriteScale.X end) or 1.0
+    if cur <= 0 then cur = 1.0 end
+    local target = math.max(cur, 1.15)
+    safe(function() player.SpriteScale = Vector(target, target) end)
+
+    self.sizeMod[key] = 1
+    self.sizeValue[key] = target
+    self.lastSpriteScale[key] = target
+    self.lastSize[key] = safe(function() return player.SizeMulti.X end) or 1.0
+    self.rebaseUntil[key] = ((Game() and Game():GetFrameCount()) or 0) + 5
+    safe(function() player:AddCacheFlags(CacheFlag.CACHE_ALL) end)
+    safe(function() player:EvaluateItems() end)
+end
+
+function mod:TrackSize(player)
+    local key = cid(player)
+    if not self.sizeInit[key] then return end
+    local now = (Game() and Game():GetFrameCount()) or 0
+    local sm = safe(function() return player.SizeMulti.X end) or 1.0
+    local ss = safe(function() return player.SpriteScale.X end) or 1.0
+    if ss <= 0 then ss = 1.0 end
+    local lsm = self.lastSize[key] or sm
+    local lss = self.lastSpriteScale[key] or ss
+
+    if now <= (self.rebaseUntil[key] or 0) then
+        self.lastSize[key] = sm
+        self.lastSpriteScale[key] = ss
+        self.sizeValue[key] = ss
+        return
+    end
+
+    local dSM = sm - lsm
+    local dSS = ss - lss
+    if math.abs(dSM) >= 0.005 or math.abs(dSS) >= 0.005 then
+        local up
+        if math.abs(dSM) >= math.abs(dSS) then
+            up = dSM > 0
+        else
+            up = dSS > 0
+        end
+        local x = (self.sizeMod[key] or 1) + (up and 1 or -1)
+        self.sizeMod[key] = math.max(-5, math.min(20, x))
+        self.sizeValue[key] = ss
+        self.lastSize[key] = sm
+        self.lastSpriteScale[key] = ss
+        safe(function() player:AddCacheFlags(CacheFlag.CACHE_DAMAGE) end)
+        safe(function() player:EvaluateItems() end)
+    end
+end
+
+function mod:HasBirthright(player)
+    return safe(function() return player:HasCollectible(ID_BIRTHRIGHT) end) == true
+end
+
+-- ============================================================ energy
+function mod:GetEnergy(playerOrCid)
+    local key = type(playerOrCid) == "number" and playerOrCid or cid(playerOrCid)
+    return self.energy[key] or 0
+end
+
+function mod:AddEnergy(player, amount)
+    if not player or not amount or amount <= 0 then return end
+    if self:HasBirthright(player) then amount = amount * 2 end
+    self:AddEnergyRaw(player, amount)
+end
+
+-- Internal: add exactly this much (callers handle Birthright doubling).
+function mod:AddEnergyRaw(player, amount)
+    if not player or not amount or amount <= 0 then return end
+    local key = cid(player)
+    local cap = self:GetEnergyCap(player)
+    local current = self.energy[key] or 0
+    local v = math.min(cap, current + amount)
+    if v ~= current then
+        self.energy[key] = v
+        self:QueueBulbRefresh(player)
+    end
+end
+
+-- Base max charge comes from ItemConfig, not the engine's effective max
+-- (GetActiveMaxCharge already includes The Battery on this build).
+function mod:GetBaseMaxCharge(player, slot)
+    local item = getActiveItem(player, slot)
+    if not item or item == 0 then return 0 end
+    local descMax = getDescMaxCharge(player, slot)
+    if descMax and descMax > 0 then return descMax end
+    if DYNAMIC_MAX_ACTIVES[item] then
+        local engine = getMaxCharge(player, slot)
+        if engine and engine > 0 then return engine end
+    end
+    local cfg = safe(function() return Isaac.GetItemConfig() end)
+    local ic = cfg and safe(function() return cfg:GetCollectible(item) end)
+    local max = ic and safe(function() return ic.MaxCharges end)
+    if not max or max <= 0 then max = getMaxCharge(player, slot) end
+    return max or 0
+end
+
+function mod:GetActiveTotal(player, slot)
+    return getCharge(player, slot) + getBatteryCharge(player, slot)
+end
+
+function mod:GetActiveTotalMax(player, slot)
+    local base = self:GetBaseMaxCharge(player, slot)
+    if base <= 0 then return 0 end
+    local item = getActiveItem(player, slot)
+    local oneShot = slot == 0 and item and ONE_SHOT_ACTIVES[item] == true
+    if not oneShot and safe(function() return player:HasCollectible(ID_BATTERY) end) then
+        return base * 2
+    end
+    return base
+end
+
+-- The Battery's extra bar is the same width as the normal bar.
+function mod:GetTotalActiveMax(player, slot)
+    local base = self:GetBaseMaxCharge(player, slot)
+    if base <= 0 then return 0 end
+    if safe(function() return player:HasCollectible(ID_BATTERY) end) then
+        base = base * 2
+    end
+    if self:HasBirthright(player) then
+        base = base * 2
+    end
+    return base
+end
+
+function mod:CanActiveAcceptCharge(player)
+    local item = self:GetMainActive(player)
+    if item == 0 then return false end
+    local maxTotal = self:GetActiveTotalMax(player, 0)
+    if maxTotal <= 0 then return false end
+    return self:GetActiveTotal(player, 0) < maxTotal
+end
+
+function mod:IsOneShotActive(player)
+    local item = self:GetMainActive(player)
+    return item and ONE_SHOT_ACTIVES[item] == true
+end
+
+function mod:RechargeOneShotFromEnergy(player)
+    if not self:IsOneShotActive(player) then return end
+    local slot = ActiveSlot and ActiveSlot.SLOT_PRIMARY or 0
+    local base = self:GetBaseMaxCharge(player, slot)
+    if base <= 0 then return end
+    local normal = getCharge(player, slot)
+    if normal >= base then return end
+    local key = cid(player)
+    local energy = self:GetEnergy(player)
+    if energy <= 0 then return end
+    local add = math.min(energy, base - normal)
+    safe(function() player:SetActiveCharge(normal + add, slot) end)
+    local after = getCharge(player, slot)
+    local used = math.max(0, after - normal)
+    if used > 0 then
+        self.energy[key] = energy - used
+        self:QueueBulbRefresh(player)
+    end
+end
+
+-- Room-clear / 4.5 Volt charge gain. Fills the main active's normal then
+-- battery bar; any overflow becomes energy. Never touches the pocket slot.
+function mod:AddChargeGain(player, amount, source)
+    if not player or not amount or amount <= 0 then return end
+    local gainKey = cid(player)
+    local gainFrame = (Game() and Game():GetFrameCount()) or 0
+    if self.lastChargeGainFrame[gainKey] == gainFrame then
+        self:Log("charge gain skipped duplicate frame source=" .. tostring(source))
+        return
+    end
+    self.lastChargeGainFrame[gainKey] = gainFrame
+
+    if self:HasBirthright(player) then amount = amount * 2 end
+    local requested = amount
+    local item = self:GetMainActive(player)
+    local maxTotal = self:GetActiveTotalMax(player, 0)
+    if item == 0 or maxTotal <= 0 then
+        self:AddEnergyRaw(player, requested)
+        return
+    end
+    local unit = self:GetChargeUnit(player, 0)
+    local beforeTotal = self:GetActiveTotal(player, 0)
+    local target = math.min(maxTotal, beforeTotal + requested * unit)
+    if target > beforeTotal then
+        safe(function() player:SetActiveCharge(target, 0) end)
+    end
+    local rawApplied = math.max(0, self:GetActiveTotal(player, 0) - beforeTotal)
+    local applied = math.min(requested, math.floor(rawApplied / unit + 0.5))
+    local overflow = requested - applied
+    if overflow > 0 then
+        self:AddEnergyRaw(player, overflow)
+    end
+    self:Log("charge gain source=" .. tostring(source) .. " requested=" .. tostring(requested)
+        .. " applied=" .. tostring(applied) .. " total=" .. tostring(beforeTotal)
+        .. "->" .. tostring(self:GetActiveTotal(player, 0)) .. " max=" .. tostring(maxTotal))
+    self:QueueBulbRefresh(player)
+end
+
+function mod:GrantRoomClearCharge(player, amount, finalRequested)
+    if not player then return end
+    local requested = finalRequested or amount
+    if not finalRequested and self:HasBirthright(player) then requested = requested * 2 end
+    if requested <= 0 then return end
+    local mainItem = self:GetMainActive(player)
+    if mainItem == boltId then
+        -- Fusion Bolt must not gain charge from room clears.
+        return
+    end
+    local maxTotal = self:GetActiveTotalMax(player, 0)
+    if mainItem == 0 or maxTotal <= 0 then
+        self:AddEnergyRaw(player, requested)
+        return
+    end
+    local unit = self:GetChargeUnit(player, 0)
+    local beforeTotal = self:GetActiveTotal(player, 0)
+    local target = math.min(maxTotal, beforeTotal + requested * unit)
+    if target > beforeTotal then
+        safe(function() player:SetActiveCharge(target, 0) end)
+    end
+    local rawApplied = math.max(0, self:GetActiveTotal(player, 0) - beforeTotal)
+    local applied = math.min(requested, math.floor(rawApplied / unit + 0.5))
+    local overflow = requested - applied
+    if overflow > 0 then
+        self:AddEnergyRaw(player, overflow)
+    end
+    self:Log("room clear grant requested=" .. tostring(requested)
+        .. " applied=" .. tostring(applied) .. " total=" .. tostring(beforeTotal)
+        .. "->" .. tostring(self:GetActiveTotal(player, 0)) .. " max=" .. tostring(maxTotal))
+    self:QueueBulbRefresh(player)
+end
+
+function mod:AddChargeToSlot(player, slot, amount)
+    if not player or not amount or amount <= 0 then return end
+    local maxTotal = self:GetActiveTotalMax(player, slot)
+    if maxTotal <= 0 then
+        self:AddEnergyRaw(player, amount)
+        return
+    end
+    local unit = self:GetChargeUnit(player, slot)
+    local beforeTotal = self:GetActiveTotal(player, slot)
+    local target = math.min(maxTotal, beforeTotal + amount * unit)
+    if target > beforeTotal then
+        safe(function() player:SetActiveCharge(target, slot) end)
+    end
+    local rawApplied = math.max(0, self:GetActiveTotal(player, slot) - beforeTotal)
+    local applied = math.min(amount, math.floor(rawApplied / unit + 0.5))
+    if applied < amount then
+        self:AddEnergyRaw(player, amount - applied)
+    end
+    self:QueueBulbRefresh(player)
+end
+
+function mod:SyncEnergyToCharge(player)
+    local item = self:GetMainActive(player)
+    if item == 0 then return end
+    local slot = ActiveSlot and ActiveSlot.SLOT_PRIMARY or 0
+    local base = self:GetBaseMaxCharge(player, slot)
+    if base <= 0 then return end
+    local normal = getCharge(player, slot)
+    if normal >= base then return end
+    local key = cid(player)
+    local e = self.energy[key] or 0
+    if e <= 0 then return end
+    local timed = self:IsTimedActive(player, slot)
+    local maxTotal = self:GetActiveTotalMax(player, slot)
+    local total = self:GetActiveTotal(player, slot)
+    local addRaw = base - normal
+    local use = timed and 1 or math.min(e, addRaw)
+    if use <= 0 then return end
+    local add = timed and addRaw or use * unit
+    safe(function() player:SetActiveCharge(math.min(maxTotal, total + add), slot) end)
+    local gained = math.max(0, getCharge(player, slot) - normal)
+    local used = timed and ((gained > 0) and 1 or 0) or math.min(use, gained)
+    if used > 0 then
+        self.energy[key] = e - used
+        self:QueueBulbRefresh(player)
+    end
+end
+
+function mod:QueueBulbRefresh(player)
+    if not player then return end
+    self.pendingBulbRefresh[cid(player)] = true
+end
+
+function mod:RefreshBulbStats(player)
+    if self:EndingGuardActive() then return end
+    if not self:IsZekrom(player) then return end
+    local game = Game()
+    if not game then return end
+    local room = safe(function() return game:GetRoom() end)
+    local level = safe(function() return game:GetLevel() end)
+    if not room or not level then return end
+    local rt = safe(function() return room:GetType() end)
+    local st = safe(function() return level:GetStage() end)
+    if rt == 0 or (st and st <= 0) then return end
+    local flags = CacheFlag.CACHE_DAMAGE | CacheFlag.CACHE_FIREDELAY | CacheFlag.CACHE_RANGE
+        | CacheFlag.CACHE_SPEED | CacheFlag.CACHE_SHOTSPEED | CacheFlag.CACHE_LUCK
+        | CacheFlag.CACHE_FLYING
+    safe(function() player:AddCacheFlags(flags) end)
+    safe(function() player:EvaluateItems() end)
+end
+
+-- Count collectibles that carry ItemConfig.TAG_BATTERY (REPENTOGON API).
+function mod:GetBatteryIds()
+    if self.batteryIds then return self.batteryIds end
+    local ids = {}
+    local cfg = safe(function() return Isaac.GetItemConfig() end)
+    local tag = (ItemConfig and ItemConfig.TAG_BATTERY) or 16
+    if cfg then
+        for id = 1, 800 do
+            local item = safe(function() return cfg:GetCollectible(id) end)
+            if item then
+                local has = safe(function() return item:HasTags(tag) end)
+                if has then ids[#ids + 1] = id end
+            end
+        end
+    end
+    if #ids == 0 then ids = { 63 } end
+    self.batteryIds = ids
+    self:Log("battery tag ids=" .. table.concat(ids, ","))
+    return ids
+end
+
+-- Count only known battery-tagged collectibles. Calling GetCollectibleNum for
+-- every id (including knife pieces) from a room-clear path crashed natively.
+function mod:GetBatteryTrinketIds()
+    if self.batteryTrinketIds then return self.batteryTrinketIds end
+    local ids = {}
+    local cfg = safe(function() return Isaac.GetItemConfig() end)
+    local tag = (ItemConfig and ItemConfig.TAG_BATTERY) or 16
+    if cfg then
+        for id = 1, 200 do
+            local trinket = safe(function() return cfg:GetTrinket(id) end)
+            if trinket and safe(function() return trinket:HasTags(tag) end) then
+                ids[#ids + 1] = id
+            end
+        end
+    end
+    self.batteryTrinketIds = ids
+    self:Log("battery trinket ids=" .. table.concat(ids, ","))
+    return ids
+end
+
+function mod:CountBatteryItems(player)
+    local key = cid(player)
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    local bucket = math.floor(frame / 15)
+    local cached = self.batteryCount[key]
+    if cached and cached.bucket == bucket then return cached.count end
+    local count = 0
+    local cfg = safe(function() return Isaac.GetItemConfig() end)
+    if cfg then
+        for _, id in ipairs(self:GetBatteryIds()) do
+            local n = safe(function() return player:GetCollectibleNum(id) end) or 0
+            if n > 0 then
+                local item = safe(function() return cfg:GetCollectible(id) end)
+                local has = item and safe(function() return item:HasTags((ItemConfig and ItemConfig.TAG_BATTERY) or 16) end)
+                if has then count = count + n end
+            end
+        end
+    end
+    for _, id in ipairs(self:GetBatteryTrinketIds()) do
+        local n = safe(function() return player:GetTrinketMultiplier(id) end) or 0
+        if n <= 0 and safe(function() return player:HasTrinket(id) end) then n = 1 end
+        if n > 0 then count = count + n end
+    end
+    self.batteryCount[key] = { bucket = bucket, count = count }
+    return count
+end
+
+-- Bulb stacks = stored energy e + battery charge b in the main active.
+function mod:GetBulbStacks(player)
+    local n = self:GetEnergy(player) + self:GetBatteryCharge(player)
+    if n < 0 then n = 0 end
+    return n
+end
+
+-- Cache helpers: if the engine re-runs a cache callback without resetting the
+-- stat, `cur == applied`, so reuse the original base instead of compounding.
+local function cacheBase(cur, applied, base)
+    if base == nil or applied == nil then return cur end
+    if math.abs(cur - applied) > 0.0001 then return cur end
+    return base
+end
+
+-- ============================================================ cache
+function mod:OnEvaluateCache(player, flag)
+    if not player or not self:IsZekrom(player) then return end
+    local cidv = cid(player)
+
+    local sizeMult = self:GetSize(player)
+    local stacks = self:GetBulbStacks(player)
+    local baseSet = self.statBase[cidv]
+    local appliedSet = self.statApplied[cidv]
+    if not baseSet then baseSet = {}; self.statBase[cidv] = baseSet end
+    if not appliedSet then appliedSet = {}; self.statApplied[cidv] = appliedSet end
+
+    if flag == CacheFlag.CACHE_SIZE then
+        -- Size is set once by ApplyInitialSize; never multiply it every cache.
+        self.sizeValue[cidv] = self:GetSize(player)
+        return
+
+    elseif flag == CacheFlag.CACHE_DAMAGE then
+        local x = self:GetSizeMod(player)
+        local ss = safe(function() return player.ShotSpeed end) or 1.0
+        if ss <= 0 then ss = 1.0 end
+        local mult = math.sqrt(ss) * (6 + x) / 6
+
+        local cur = player.Damage or 3.5
+        local storedBase = baseSet.damage
+        local base = cacheBase(cur, appliedSet.damage, storedBase)
+        -- Ipecac's +40 flat damage is only worth +2 ATK for Zekrom. Store the
+        -- already-corrected base so this adjustment can never be applied twice.
+        if safe(function() return player:HasCollectible(149) end) and base ~= storedBase then
+            local override = false
+            for id in pairs(IPECAC_STAT_OVERRIDES) do
+                if safe(function() return player:HasCollectible(id) end) then
+                    override = true
+                    break
+                end
+            end
+            -- Tear replacements suppress Ipecac's raw stats entirely, so only
+            -- add the +2 instead of subtracting the +40 that is not there.
+            if override then
+                base = base + 2.0
+            else
+                base = base - 40.0 + 2.0
+            end
+        end
+        baseSet.damage = base
+
+        -- Character's innate 0.8x attack modifier. It multiplies with item
+        -- damage multipliers instead of being added to them. Birthright does
+        -- not change this formula; it only doubles energy cap/gains.
+        local target = (base + 0.2 * stacks) * mult * 0.8
+        if safe(function() return player:HasCollectible(ID_SPIRIT_SWORD) end) then
+            target = target + 3.5
+        end
+        player.Damage = target
+        appliedSet.damage = target
+
+    elseif flag == CacheFlag.CACHE_FIREDELAY then
+        local cur = player.MaxFireDelay or 10
+        local storedBase = baseSet.firedelay
+        local base = cacheBase(cur, appliedSet.firedelay, storedBase)
+        -- Ipecac has a x0.33 fire-rate multiplier; remove it once and store
+        -- the corrected base. Tear replacements suppress that penalty too.
+        if safe(function() return player:HasCollectible(149) end) and base ~= storedBase then
+            local override = false
+            for id in pairs(IPECAC_STAT_OVERRIDES) do
+                if safe(function() return player:HasCollectible(id) end) then
+                    override = true
+                    break
+                end
+            end
+            if not override then
+                base = base * 0.33
+            end
+        end
+        baseSet.firedelay = base
+        -- Energy adds a flat fire-rate PANEL correction (+0.14 per point),
+        -- instead of subtracting from MaxFireDelay and letting the game's
+        -- nonlinear/capped formula amplify it.
+        local baseTears = 30.0 / (base + 1.0)
+        if not self:HasClawOverride(player) then
+            baseTears = baseTears * 0.5
+        end
+        -- Direct panel correction: +0.14 fire-rate points per energy.
+        -- Do not clamp the panel at 5; otherwise high energy stops helping.
+        local targetTears = math.max(0.02, baseTears + 0.05 * stacks)
+        local target = 30.0 / targetTears - 1.0
+        if self:HasC531FireRateRemoval(player) then
+            -- The game sees claw as WEAPON_TEARS. Haemolacria: a=2 when
+            -- there is no Ipecac, a=1 with Ipecac; b=10, c=0 (Lung c/2=0).
+            local hasIpecac = safe(function() return player:HasCollectible(149) end) == true
+            local a = hasIpecac and 1 or 2
+            local T = 30.0 / (base + 1.0)
+            local m = 30.0 / (30.0 * a + 10.0 * T)
+            target = target * m
+        end
+        if target < 0.1 then target = 0.1 end
+        player.MaxFireDelay = target
+        appliedSet.firedelay = target
+
+    elseif flag == CacheFlag.CACHE_RANGE then
+        -- Start at 3.5 panel range. Range items above the engine baseline are
+        -- still only worth 50%.
+        local cur = player.TearRange or BASE_TEAR_RANGE
+        local base = cacheBase(cur, appliedSet.range, baseSet.range)
+        baseSet.range = base
+        if self:HasClawOverride(player) then
+            -- Native attack modes do not use the claw range penalties.
+            player.TearRange = base
+            appliedSet.range = base
+            return
+        end
+        -- First evaluation establishes the character's 3.5 starting panel.
+        -- After that use the real TearRange so 3.5→6.5 and all range upgrades
+        -- are visible instead of being clamped to the starting value.
+        local tr
+        if appliedSet.range == nil then
+            tr = INITIAL_TEAR_RANGE
+        else
+            tr = base
+        end
+        if tr <= 0 then tr = 1 end
+        player.TearRange = tr
+        appliedSet.range = tr
+
+    elseif flag == CacheFlag.CACHE_SPEED then
+        -- No movement-speed bonus from energy/bulbs. Keep the cache branch so
+        -- any previously applied speed buff is actively removed.
+        local cur = player.MoveSpeed or 1.0
+        local base = cacheBase(cur, appliedSet.speed, baseSet.speed)
+        baseSet.speed = base
+        player.MoveSpeed = base
+        appliedSet.speed = base
+
+    elseif flag == CacheFlag.CACHE_SHOTSPEED then
+        local cur = player.ShotSpeed or 1.0
+        local base = cacheBase(cur, appliedSet.shotspeed, baseSet.shotspeed)
+        baseSet.shotspeed = base
+        local target = base + 0.05 * stacks
+        if self:TechXBlocksShotSpeed(player) then
+            target = base
+        end
+        player.ShotSpeed = target
+        appliedSet.shotspeed = target
+
+    elseif flag == CacheFlag.CACHE_LUCK then
+        local cur = player.Luck or 0
+        local base = cacheBase(cur, appliedSet.luck, baseSet.luck)
+        baseSet.luck = base
+        local target = base + 0.2 * stacks
+        player.Luck = target
+        appliedSet.luck = target
+
+    elseif flag == CacheFlag.CACHE_FLYING then
+        player.CanFly = true
+    end
+end
+
+-- ============================================================ melee
+local DIRECTION_VECTOR = {
+    [Direction.LEFT]  = Vector(-1, 0),
+    [Direction.UP]    = Vector(0, -1),
+    [Direction.RIGHT] = Vector(1, 0),
+    [Direction.DOWN]  = Vector(0, 1),
+}
+
+local function dirName(v)
+    if math.abs(v.X) > math.abs(v.Y) then
+        return v.X < 0 and "Left" or "Right"
+    end
+    return v.Y < 0 and "Up" or "Down"
+end
+
+-- The only grid types the claw may break (requirement 3).
+local DESTRUCTIBLE_GRID = {
+    [GridEntityType.GRID_ROCK]      = true,
+    [GridEntityType.GRID_POOP]      = true,
+    [GridEntityType.GRID_TNT]       = true,
+    [GridEntityType.GRID_ROCK_BOMB] = true,
+}
+for _, name in ipairs({ "GRID_ROCK_ALT", "GRID_ROCK_SS", "GRID_ROCK_SPIKED", "GRID_ROCK_GOLD", "GRID_ROCK_ALT2" }) do
+    if GridEntityType[name] then
+        DESTRUCTIBLE_GRID[GridEntityType[name]] = true
+    end
+end
+
+-- Fireplaces and poop are entities on many rooms, not grid tiles.
+local BREAKABLE_ENTITY = {}
+for _, name in ipairs({ "ENTITY_FIREPLACE", "ENTITY_POOP", "ENTITY_POOP_GOLDEN", "ENTITY_POOP_BLACK", "ENTITY_MOVABLE_TNT" }) do
+    if EntityType[name] then
+        BREAKABLE_ENTITY[EntityType[name]] = true
+    end
+end
+
+function mod:GetReach(player)
+    local tr = safe(function() return player.TearRange end) or BASE_TEAR_RANGE
+    if tr <= 0 then tr = BASE_TEAR_RANGE end
+    local reach = BASE_REACH * (tr / BASE_TEAR_RANGE)
+    -- Final hit distance (reach + 25) is floored at 60 px = 1.5 tiles,
+    -- which is roughly the old 3.5-range feel.
+    if reach + 25 < 60 then reach = MIN_REACH end
+    return reach
+end
+
+function mod:GetClawHitPoint(ent, origin)
+    if not ent or not origin then return ent and ent.Position end
+    local pos = ent.Position
+    local size = safe(function() return ent.Size end) or 0
+    if size <= 0 then return pos end
+    local sx = safe(function() return ent.SizeMulti.X end) or 1
+    local sy = safe(function() return ent.SizeMulti.Y end) or 1
+    if sx <= 0 then sx = 1 end
+    if sy <= 0 then sy = 1 end
+    local vx, vy = origin.X - pos.X, origin.Y - pos.Y
+    local d = math.sqrt(vx * vx + vy * vy)
+    if d < 0.01 then return pos end
+    local ux, uy = vx / d, vy / d
+    local rx, ry = size * sx, size * sy
+    -- Radius of the enemy's collision ellipse in the direction of the claw.
+    local rdir = 1.0 / math.sqrt((ux / rx) ^ 2 + (uy / ry) ^ 2)
+    return pos + Vector(ux, uy) * rdir
+end
+
+local function aimDirection(player, tear)
+    local v = safe(function() return tear.Velocity end)
+    if v and v:Length() > 0.01 then return v:Normalized() end
+    local dir = safe(function() return player:GetFireDirection() end)
+    return DIRECTION_VECTOR[dir] or Vector(0, 1)
+end
+
+function mod:HasMawRing(player)
+    return safe(function() return player:HasCollectible(ID_MAW) end) == true
+        or safe(function() return player:HasCollectible(ID_ATHAME) end) == true
+end
+
+function mod:SpawnMawRing(player, reach)
+    if not player then return end
+    local ring = safe(function()
+        return Isaac.Spawn(EntityType.ENTITY_LASER, LaserVariant.THICK_RED,
+            LaserSubType.LASER_SUBTYPE_RING_FOLLOW_PARENT,
+            player.Position, Vector.Zero, player)
+    end)
+    if not ring then return end
+    safe(function() ring:SetColor(Color(0.12, 0.0, 0.18, 1.0), 0, 99999, true, false) end)
+    local dist = math.max(60, reach or 70) + 25
+    safe(function() ring.MaxDistance = dist end)
+    safe(function() ring.Radius = 12 end)
+end
+
+function mod:UpdateMawCharge(player)
+    if not player or not self:IsZekrom(player) then return end
+    local key = cid(player)
+    if not self.mawCharge then self.mawCharge = {} end
+    local held = self:IsShootHeld(player)
+    if not self:HasMawRing(player) then
+        self.mawCharge[key] = nil
+        return
+    end
+    local now = (Game() and Game():GetFrameCount()) or 0
+    if held then
+        local st = self.mawCharge[key]
+        if not st then
+            self.mawCharge[key] = { start = now, ready = false }
+        elseif not st.ready and now - st.start >= 70 then
+            st.ready = true
+        end
+    else
+        local st = self.mawCharge[key]
+        self.mawCharge[key] = nil
+        if st and st.ready then
+            self:SpawnMawRing(player, self:GetReach(player))
+            self:Log("Maw of the Void charged ring")
+        end
+    end
+end
+
+
+function mod:SpawnSwing(player, dir, reach, origin)
+    if not swingVariant then self:ResolveTypes() end
+    if not swingVariant then return end
+    -- Match the visual arc to the real hit range (reach + 25). The 128x128
+    -- swing sheet has its pivot at the center, so a scale of range/128 and a
+    -- center at range/2 makes the effect span exactly from the player to the
+    -- hit boundary.
+    local hitRange = reach + 25
+    local pos = (origin or player.Position) + dir * (hitRange * 0.5)
+    local eff = safe(function()
+        return Isaac.Spawn(EntityType.ENTITY_EFFECT, swingVariant, 0, pos, Vector.Zero, player)
+    end)
+    if not eff then return end
+    safe(function() eff.DepthOffset = -1000 end)
+    local spr = safe(function() return eff:GetSprite() end)
+    if spr then
+        safe(function() spr:Play("Swing", true) end)
+        local angle = dir:GetAngleDegrees() + 90
+        safe(function() spr.Rotation = angle end)
+        -- Rotation alone orients the swing; mirroring X here made a left swing
+        -- use the right-facing artwork again.
+        safe(function() spr.Scale = Vector(hitRange / 128.0, hitRange / 128.0) end)
+        safe(function() spr.FlipX = false end)
+    end
+    local alpha = math.max(0.4, math.min(1.0, 1.0 - (hitRange - 160) / 600))
+    safe(function() eff:SetColor(Color(0.75, 0.9, 1.0, alpha), 0, 99999, true, true) end)
+    local anti = self:HasAntiGravity(player)
+    self.swingState[GetPtrHash(eff)] = { frames = 0, life = anti and 54 or 24, linger = anti }
+end
+
+function mod:GetClawBaseDamage(player)
+    local dmg = (player.Damage or 3.5) * 2.5 - 1.0
+    if dmg < 0 then dmg = 0 end
+    return dmg
+end
+
+function mod:GetDeadEyeMultiplier(player)
+    if not safe(function() return player:HasCollectible(373) end) then return 1.0 end
+    local charge = safe(function() return player:GetDeadEyeCharge() end) or 0
+    local mult = 1.0 + 0.125 * charge
+    if mult > 2.0 then mult = 2.0 end
+    return mult
+end
+
+function mod:RollClawProcs(player)
+    local procs = {}
+    local luck = safe(function() return player.Luck end) or 0
+    local function roll(p)
+        if p <= 0 then return false end
+        if p > 1 then p = 1 end
+        return math.random() < p
+    end
+    local function has(id) return safe(function() return player:HasCollectible(id) end) == true end
+
+    if has(461) then -- Parasitoid
+        procs[461] = roll(math.min(1 / math.max(1, 7 - math.floor(luck)), 0.5))
+    end
+    if has(217) then -- Mom's Wig
+        procs[217] = roll(math.min(0.05 + luck * 0.01, 1.0))
+    end
+    if has(150) then -- Tough Love + Jaw Breaker
+        local jaw = safe(function() return player:GetTrinketMultiplier(129) end) or 0
+        local denom = 10
+        if jaw >= 3 then denom = 3
+        elseif jaw == 2 then denom = 5 end
+        procs[150] = roll(math.min(1 / math.max(1, denom - math.floor(luck)), 1.0))
+    end
+    if has(443) then -- Apple!: 1 / max(1, 15 - luck), x4 damage
+        procs[443] = roll(math.min(1 / math.max(1, 15 - math.floor(luck)), 1.0))
+    end
+    if has(257) then -- Fire Mind
+        procs[257] = roll(math.min(1 / math.max(1, 10 - math.floor(luck * 0.7)), 1.0))
+    end
+    if has(374) then -- Holy Light
+        procs[374] = roll(math.min(1 / math.max(1, 10 - math.floor(luck * 0.9)), 0.5))
+    end
+    if has(463) then -- Sulfuric Acid
+        procs[463] = roll(0.10)
+    end
+    if has(496) then -- Euthanasia
+        procs[496] = roll(math.min(1 / math.max(4, 30 - math.floor(luck * 2)), 1.0))
+    end
+    if has(503) then -- Little Horn
+        procs[503] = roll(0.10)
+    end
+    if has(305) then -- Scorpio: guaranteed poison
+        procs[305] = true
+    end
+    if safe(function() return player:HasPlayerForm(PlayerForm.PLAYERFORM_GUPPY) end) then
+        procs.guppy = true
+    end
+    return procs
+end
+
+function mod:ExplodeIpecac(player, pos)
+    if not player or not pos then return end
+    if not safe(function() return player:HasCollectible(ID_IPECAC) end) then return end
+    safe(function()
+        Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.BOMB_EXPLOSION, 0,
+            pos, Vector.Zero, player)
+    end)
+    local dmg = math.max(1, math.floor(10 + 2 * (player.Damage or 3.5)))
+    for _, ent in ipairs(self:GetCachedRoomEntities()) do
+        if ent and ent:Exists() and not ent:IsDead()
+            and safe(function() return ent:IsActiveEnemy(false) end)
+            and safe(function() return ent:IsVulnerableEnemy() end)
+            and not safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end)
+            and (ent.Position - pos):Length() <= 80 then
+            safe(function() ent:TakeDamage(dmg, 0, EntityRef(player), 0) end)
+            safe(function() ent:AddPoison(EntityRef(player), 90, 1) end)
+        end
+    end
+    for _, g in ipairs(self:GetCachedGrids()) do
+        if g and g.grid and (g.pos - pos):Length() <= 80 then
+            safe(function()
+                if g.grid:GetType() ~= 0 then g.grid:Destroy() end
+            end)
+        end
+    end
+    for _, ent in ipairs(self:GetCachedRoomEntities()) do
+        if ent and ent:Exists() and not ent:IsDead() and BREAKABLE_ENTITY[ent.Type]
+            and (ent.Position - pos):Length() <= 80 then
+            safe(function() ent:TakeDamage(dmg, 0, EntityRef(player), 0) end)
+        end
+    end
+    -- All interactive e6.* entities (slot machines/beggars), except e6.9.
+    local slotType = (EntityType and EntityType.ENTITY_SLOT) or 6
+    for _, ent in ipairs(self:GetCachedRoomEntities()) do
+        if ent and ent:Exists() and not ent:IsDead() and ent.Type == slotType
+            and ent.Variant ~= 9 and (ent.Position - pos):Length() <= 80 then
+            safe(function() ent:Kill() end)
+        end
+    end
+    -- Shopkeepers (e17.*) are not valid enemy targets; destroy them explicitly.
+    local shopType = (EntityType and EntityType.ENTITY_SHOPKEEPER) or 17
+    for _, ent in ipairs(self:GetCachedRoomEntities()) do
+        if ent and ent:Exists() and not ent:IsDead() and ent.Type == shopType
+            and (ent.Position - pos):Length() <= 80 then
+            safe(function() ent:Kill() end)
+        end
+    end
+    -- Doors, including secret-room/bedroom/mineshaft entrances.
+    local stage = safe(function() return Game():GetLevel():GetStage() end) or 1
+    local onlySecretDoors = stage > 8
+    local room = safe(function() return Game():GetRoom() end)
+    if room and GridEntityType and GridEntityType.GRID_DOOR then
+        local size = safe(function() return room:GetGridSize() end) or 0
+        for i = 0, size - 1 do
+            local grid = safe(function() return room:GetGridEntity(i) end)
+            local gt = grid and safe(function() return grid:GetType() end)
+            if gt == GridEntityType.GRID_DOOR then
+                local gpos = safe(function() return room:GetGridPosition(i) end)
+                if gpos and (gpos - pos):Length() <= 80 then
+                    local door = safe(function() return grid:ToDoor() end)
+                    if door then
+                        local secret = safe(function() return door:IsBusted() end) == true
+                        local targetType = safe(function() return door.TargetRoomType end)
+                        if targetType and RoomType then
+                            secret = secret
+                                or targetType == RoomType.ROOM_SECRET
+                                or targetType == RoomType.ROOM_ULTRASECRET
+                        end
+                        -- Stage > 8: only hidden-room doors can be blown open;
+                        -- ordinary/closed and bedroom/mineshaft doors stay shut.
+                        if (not onlySecretDoors) or secret then
+                            safe(function() door:SetLocked(false) end)
+                            safe(function() door:Open() end)
+                        end
+                    end
+                end
+            end
+        end
+    end
+    self.cacheFrame = -1
+
+    -- Ipecac explosions are not friendly-fire safe: if Zekrom is inside the
+    -- blast, take 1 point (half a heart) of self-damage.
+    if (player.Position - pos):Length() <= 80 then
+        local selfDmg = ((player.Damage or 3.5) > 85) and 2 or 1
+        safe(function() player:TakeDamage(selfDmg, 0, EntityRef(player), 0) end)
+    end
+end
+
+function mod:ExplodeIpecacAtWalls(player, claws, origin)
+    if not player or not claws or #claws == 0 then return end
+    if not safe(function() return player:HasCollectible(ID_IPECAC) end) then return end
+    local room = safe(function() return Game():GetRoom() end)
+    if not room then return end
+    local tl = safe(function() return room:GetTopLeftPos() end)
+    local gw = safe(function() return room:GetGridWidth() end) or 0
+    local gh = safe(function() return room:GetGridHeight() end) or 0
+    if not tl or gw <= 0 or gh <= 0 then return end
+    local left, right = tl.X + 40, tl.X + gw * 40 - 40
+    local top, bottom = tl.Y + 40, tl.Y + gh * 40 - 40
+    for _, c in ipairs(claws) do
+        local endPos = origin + c.dir * (c.reach + 25)
+        if endPos.X <= left or endPos.X >= right or endPos.Y <= top or endPos.Y >= bottom then
+            local x = math.max(left, math.min(right, endPos.X))
+            local y = math.max(top, math.min(bottom, endPos.Y))
+            self:ExplodeIpecac(player, Vector(x, y))
+            return
+        end
+    end
+end
+
+function mod:SpawnLittleHornHand(player, pos)
+    if not player or not pos then return end
+    -- Let the game's native Little Horn tear flag create the correct hand;
+    -- spawning EffectVariant.BIG_HORN_HAND manually stayed dormant.
+    local tear = safe(function()
+        local e = Isaac.Spawn(EntityType.ENTITY_TEAR, TearVariant.BLUE, 0,
+            pos, Vector.Zero, player)
+        return e and e:ToTear()
+    end)
+    if tear then
+        safe(function() tear.CollisionDamage = 0 end)
+        safe(function() tear.TearFlags = player.TearFlags end)
+        safe(function() tear:AddTearFlags(TearFlags.TEAR_HORN) end)
+        -- This tear is only a carrier for the Little Horn hand effect.
+        -- Hide it so the 0-damage trigger is not visibly flying around.
+        safe(function() tear.Visible = false end)
+        safe(function() tear:GetSprite().Visible = false end)
+        safe(function() tear:GetSprite().Color = Color(0, 0, 0, 0) end)
+    end
+end
+
+function mod:SpawnEuthanasiaRing(player, pos)
+    if not player or not pos then return end
+    for i = 1, 10 do
+        local a = (i - 1) / 10 * math.pi * 2
+        local v = Vector(math.cos(a), math.sin(a))
+        local ent = safe(function()
+            return Isaac.Spawn(EntityType.ENTITY_TEAR, TearVariant.BLUE, 0,
+                pos, v * 8, player)
+        end)
+        local tear = ent and safe(function() return ent:ToTear() end)
+        if tear then
+            safe(function() tear.CollisionDamage = (player.Damage or 3.5) * 3.0 end)
+            safe(function() tear.TearFlags = player.TearFlags end)
+        end
+    end
+end
+
+function mod:ApplyClawProcs(player, ent, procs, spawned, dmg, skipDirectDamage)
+    if not ent or not procs then return end
+    local pos = ent.Position
+    local function spawnFamiliar(variant)
+        safe(function()
+            Isaac.Spawn(EntityType.ENTITY_FAMILIAR, variant, 0, pos, Vector.Zero, player)
+        end)
+    end
+
+    if procs[257] then -- Fire Mind
+        safe(function() ent:AddBurn(EntityRef(player), 90, 1) end)
+        if not skipDirectDamage then
+            safe(function() ent:TakeDamage(dmg, 0, EntityRef(player), 0) end)
+        end
+    end
+    if procs[305] or procs[463] then -- Scorpio / Sulfuric Acid
+        safe(function() ent:AddPoison(EntityRef(player), 60, 1) end)
+    end
+    if procs[374] then -- Holy Light
+        if not skipDirectDamage then
+            safe(function() ent:TakeDamage(dmg * 3.0, 0, EntityRef(player), 0) end)
+        end
+        safe(function()
+            Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.LIGHT_BEAM, 0, pos, Vector.Zero, player)
+        end)
+    end
+    if procs[496] then -- Euthanasia
+        local boss = safe(function() return ent:IsBoss() end)
+        if boss then
+            if not skipDirectDamage then
+                safe(function() ent:TakeDamage(dmg * 3.0, 0, EntityRef(player), 0) end)
+            end
+        else
+            safe(function() ent:TakeDamage(999999, 0, EntityRef(player), 0) end)
+        end
+        self:SpawnEuthanasiaRing(player, ent.Position)
+    end
+    if procs[503] and not spawned[503] then -- Little Horn black hole
+        spawned[503] = true
+        self:SpawnLittleHornHand(player, pos)
+    end
+    if procs[461] then spawnFamiliar(FamiliarVariant.BLUE_SPIDER) end -- Parasitoid
+    if procs[217] then spawnFamiliar(FamiliarVariant.BLUE_SPIDER) end -- Mom's Wig
+    if procs.guppy then spawnFamiliar(FamiliarVariant.BLUE_FLY) end -- Guppy
+end
+
+function mod:ApplyClawProcAggregate(player, ent, agg, spawned)
+    if not ent or not agg then return end
+    local pos = ent.Position
+    local function spawnFamiliar(variant)
+        safe(function()
+            Isaac.Spawn(EntityType.ENTITY_FAMILIAR, variant, 0, pos, Vector.Zero, player)
+        end)
+    end
+    if agg[257] then safe(function() ent:AddBurn(EntityRef(player), 90, 1) end) end
+    if agg[305] or agg[463] then safe(function() ent:AddPoison(EntityRef(player), 60, 1) end) end
+    if agg[374] then
+        safe(function()
+            Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.LIGHT_BEAM, 0, pos, Vector.Zero, player)
+        end)
+    end
+    if agg[503] and not spawned[503] then
+        spawned[503] = true
+        self:SpawnLittleHornHand(player, pos)
+    end
+    if agg[496] then self:SpawnEuthanasiaRing(player, pos) end
+    if agg[461] then spawnFamiliar(FamiliarVariant.BLUE_SPIDER) end
+    if agg[217] then spawnFamiliar(FamiliarVariant.BLUE_SPIDER) end
+    if agg.guppy then spawnFamiliar(FamiliarVariant.BLUE_FLY) end
+end
+
+function mod:GetCachedRoomEntities()
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    if self.cacheFrame ~= frame then
+        self.cacheFrame = frame
+        self.cacheEntities = safe(function() return Isaac.GetRoomEntities() end) or {}
+        self.cacheGrids = nil
+    end
+    return self.cacheEntities
+end
+
+function mod:GetCachedGrids()
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    if self.cacheFrame ~= frame then
+        self.cacheFrame = frame
+        self.cacheEntities = safe(function() return Isaac.GetRoomEntities() end) or {}
+        self.cacheGrids = nil
+    end
+    if self.cacheGrids then return self.cacheGrids end
+    local grids = {}
+    local room = safe(function() return Game():GetRoom() end)
+    if room then
+        local size = safe(function() return room:GetGridSize() end) or 0
+        for i = 0, size - 1 do
+            local grid = safe(function() return room:GetGridEntity(i) end)
+            if grid then
+                local gt = safe(function() return grid:GetType() end)
+                if gt and DESTRUCTIBLE_GRID[gt] then
+                    local gpos = safe(function() return room:GetGridPosition(i) end)
+                    if gpos then grids[#grids + 1] = { grid = grid, pos = gpos } end
+                end
+            end
+        end
+    end
+    self.cacheGrids = grids
+    return grids
+end
+
+function mod:DestroyHostileTears(player, claws, originPos)
+    if not (safe(function() return player:HasCollectible(ID_LOST_CONTACT) end)
+        or safe(function() return player:HasCollectible(ID_TECH) end)) then
+        return 0
+    end
+    local destroyed = 0
+    for _, ent in ipairs(self:GetCachedRoomEntities()) do
+        -- Enemy tears/projectiles are EntityType 9 (ENTITY_PROJECTILE),
+        -- not the player tear type 2. All 9.* projectiles are hostile.
+        if ent and ent:Exists() and ent.Type == EntityType.ENTITY_PROJECTILE then
+            local hostile = true
+            if hostile then
+                local off = ent.Position - originPos
+                local dist = off:Length()
+                local nx, ny = 0, 0
+                if dist > 0.01 then nx, ny = off.X / dist, off.Y / dist end
+                for _, c in ipairs(claws) do
+                    local dot = dist > 0.01 and (c.dir.X * nx + c.dir.Y * ny) or 0
+                    if dist <= c.reach + 25 and (dot > 0.25 or dist < 50) then
+                        safe(function() ent:Remove() end)
+                        destroyed = destroyed + 1
+                        break
+                    end
+                end
+            end
+        end
+    end
+    return destroyed
+end
+
+function mod:MeleeHitVolley(player, claws, origin, enemiesOnly)
+    if not player or not claws or #claws == 0 then return end
+    local originPos = origin or player.Position
+    local deadEye = self:GetDeadEyeMultiplier(player)
+    local destroyedTears = 0
+    if not enemiesOnly then
+        destroyedTears = self:DestroyHostileTears(player, claws, originPos)
+    end
+    local hasIpecac = safe(function() return player:HasCollectible(ID_IPECAC) end) == true
+    local techMult = 1.0
+    if destroyedTears > 0 and safe(function() return player:HasCollectible(ID_TECH) end) then
+        techMult = 2.0
+    end
+    local popMult = safe(function() return player:HasCollectible(ID_POP) end) and 3.0 or 1.0
+    local attackMult = techMult * popMult
+    local sharedSpawned = {}
+    local ring = self.rings[cid(player)]
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    local function ringMult(pos)
+        if ring and frame <= ring.untilFrame and (pos - ring.pos):Length() <= ring.radius then
+            return 1.5
+        end
+        return 1.0
+    end
+
+    for _, ent in ipairs(self:GetCachedRoomEntities()) do
+        if ent and ent:Exists() and not ent:IsDead() then
+            local isEnemy = safe(function() return ent:IsActiveEnemy(false) end)
+            local vulnerable = safe(function() return ent:IsVulnerableEnemy() end)
+            local friendly = safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end)
+            if isEnemy and vulnerable and not friendly then
+                local hitPoint = self:GetClawHitPoint(ent, originPos)
+                local off = hitPoint - originPos
+                local dist = off:Length()
+                local nx, ny = 0, 0
+                if dist > 0.01 then nx, ny = off.X / dist, off.Y / dist end
+                local rm = ringMult(ent.Position)
+                local total = 0
+                local euthanasia = false
+                local boss = safe(function() return ent:IsBoss() end)
+                local agg = {}
+                local ptr = GetPtrHash(ent)
+                local hitClaws = {}
+                for _, c in ipairs(claws) do
+                    local dot = dist > 0.01 and (c.dir.X * nx + c.dir.Y * ny) or 0
+                    if (not c.hitTargets or not c.hitTargets[ptr])
+                        and dist <= c.reach + 25 and (dot > 0.25 or dist < 50) then
+                        c.hit = true
+                        hitClaws[#hitClaws + 1] = c
+                        local dmg = c.damage * deadEye * rm * attackMult
+                        if c.procs[443] then dmg = dmg * 4.0 end
+                        if c.procs[150] then dmg = dmg * 3.2 end
+                        total = total + dmg
+                        if c.procs[257] then total = total + dmg end
+                        if c.procs[374] then total = total + dmg * 3.0 end
+                        if c.procs[496] then
+                            if boss then total = total + dmg * 3.0 else euthanasia = true end
+                        end
+                        for id, on in pairs(c.procs) do
+                            if on then agg[id] = (agg[id] or 0) + 1 end
+                        end
+                        if c.procs.guppy then agg.guppy = (agg.guppy or 0) + 1 end
+                    end
+                end
+                if total > 0 then
+                    for _, c in ipairs(hitClaws) do
+                        if c.hitTargets then c.hitTargets[ptr] = true end
+                    end
+                    self.clawKillMarks[GetPtrHash(ent)] = { player = player,
+                        frame = (Game() and Game():GetFrameCount()) or 0 }
+                    safe(function() ent:TakeDamage(total, 0, EntityRef(player), 0) end)
+                end
+                if euthanasia then
+                    safe(function() ent:TakeDamage(999999, 0, EntityRef(player), 0) end)
+                end
+                if next(agg) then
+                    self:ApplyClawProcAggregate(player, ent, agg, sharedSpawned)
+                end
+                if total > 0 then
+                    self:ExplodeIpecac(player, ent.Position)
+                    self:ChainLightning(player, ent.Position)
+                    self:MaybeDropKeeperCoin(player, ent.Position)
+                end
+            end
+        end
+    end
+
+    if not enemiesOnly then
+    for _, ent in ipairs(self:GetCachedRoomEntities()) do
+        if ent and ent:Exists() and not ent:IsDead() and BREAKABLE_ENTITY[ent.Type] then
+            local off = ent.Position - originPos
+            local dist = off:Length()
+            local nx, ny = 0, 0
+            if dist > 0.01 then nx, ny = off.X / dist, off.Y / dist end
+            local total = 0
+            for _, c in ipairs(claws) do
+                local dot = dist > 0.01 and (c.dir.X * nx + c.dir.Y * ny) or 0
+                if dist <= c.reach + 25 and (dot > 0.25 or dist < 50) then
+                    c.hit = true
+                    total = total + math.max(1, math.floor(c.damage * deadEye * attackMult))
+                end
+            end
+            if total > 0 then
+                safe(function() ent:TakeDamage(total, 0, EntityRef(player), 0) end)
+            end
+        end
+    end
+
+    if hasIpecac then
+    for _, g in ipairs(self:GetCachedGrids()) do
+        local off = g.pos - originPos
+        local dist = off:Length()
+        local nx, ny = 0, 0
+        if dist > 0.01 then nx, ny = off.X / dist, off.Y / dist end
+        local total = 0
+        for _, c in ipairs(claws) do
+            local dot = dist > 0.01 and (c.dir.X * nx + c.dir.Y * ny) or 0
+            if dist <= c.reach + 25 and (dot > 0.25 or dist < 50) then
+                c.hit = true
+                total = total + math.max(1, math.floor(c.damage * deadEye * attackMult))
+            end
+        end
+        if total > 0 then
+            safe(function() g.grid:HurtWithSource(total, EntityRef(player)) end)
+        end
+    end
+    end
+
+    end
+    if not enemiesOnly and hasIpecac then
+        self:ExplodeIpecacAtWalls(player, claws, originPos)
+    end
+end
+
+function mod:MeleeHit(player, dir, reach, damageOverride, origin)
+    -- Claw damage is 300% of the (already-multiplied) player damage, unless a
+    -- damage override is supplied (Mom's Knife damage-over-time ticks).
+    local baseDmg = damageOverride or self:GetClawBaseDamage(player)
+    baseDmg = baseDmg * self:GetDeadEyeMultiplier(player)
+    local originPos = origin or player.Position
+    local hit = false
+    local ring = self.rings[cid(player)]
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    local procs = self:RollClawProcs(player)
+    local procSpawned = {}
+
+    local function damageMultFor(pos)
+        if ring and frame <= ring.untilFrame then
+            if (pos - ring.pos):Length() <= ring.radius then
+                return 1.5
+            end
+        end
+        return 1.0
+    end
+
+    -- Enemies
+    for _, ent in ipairs(safe(function() return Isaac.GetRoomEntities() end) or {}) do
+        if ent and ent:Exists() and not ent:IsDead() then
+            local isEnemy = safe(function() return ent:IsActiveEnemy(false) end)
+            local vulnerable = safe(function() return ent:IsVulnerableEnemy() end)
+            local friendly = safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end)
+            if isEnemy and vulnerable and not friendly then
+                local hitPoint = self:GetClawHitPoint(ent, originPos)
+                local off = hitPoint - originPos
+                local dist = off:Length()
+                if dist <= reach + 25 then
+                    local dot = 0
+                    if dist > 0.01 then dot = dir:Dot(off * (1 / dist)) end
+                    if dot > 0.25 or dist < 50 then
+                        hit = true
+                        local dmg = baseDmg * damageMultFor(ent.Position)
+                        if procs[443] then dmg = dmg * 4.0 end -- Apple!
+                        if procs[150] then dmg = dmg * 3.2 end -- Tough Love
+                        self.clawKillMarks[GetPtrHash(ent)] = { player = player,
+                            frame = (Game() and Game():GetFrameCount()) or 0 }
+                        safe(function() ent:TakeDamage(dmg, 0, EntityRef(player), 0) end)
+                        self:ApplyClawProcs(player, ent, procs, procSpawned, dmg)
+                        self:ExplodeIpecac(player, ent.Position)
+                        self:MaybeDropKeeperCoin(player, ent.Position)
+                    end
+                end
+            end
+        end
+    end
+
+    -- Destructible entities: fireplaces, poop and similar obstacles.
+    for _, ent in ipairs(safe(function() return Isaac.GetRoomEntities() end) or {}) do
+        if ent and ent:Exists() and not ent:IsDead() and BREAKABLE_ENTITY[ent.Type] then
+            local off = ent.Position - originPos
+            local dist = off:Length()
+            if dist <= reach + 25 then
+                local dot = 0
+                if dist > 0.01 then dot = dir:Dot(off * (1 / dist)) end
+                if dot > 0.25 or dist < 50 then
+                    hit = true
+                    safe(function()
+                        ent:TakeDamage(math.max(1, math.floor(baseDmg)), 0, EntityRef(player), 0)
+                    end)
+                end
+            end
+        end
+    end
+
+    -- Destructible grid objects
+    local room = safe(function() return Game():GetRoom() end)
+    if not room then return hit end
+    local gridSize = safe(function() return room:GetGridSize() end) or 0
+    for i = 0, gridSize - 1 do
+        local grid = safe(function() return room:GetGridEntity(i) end)
+        if grid then
+            local gt = safe(function() return grid:GetType() end)
+            if gt and DESTRUCTIBLE_GRID[gt] then
+                local gpos = safe(function() return room:GetGridPosition(i) end)
+                if gpos then
+                    local off = gpos - originPos
+                    local dist = off:Length()
+                    if dist <= reach + 25 then
+                        local dot = 0
+                        if dist > 0.01 then dot = dir:Dot(off * (1 / dist)) end
+                        if dot > 0.25 or dist < 50 then
+                            hit = true
+                            safe(function()
+                                grid:HurtWithSource(math.max(1, math.floor(baseDmg)), EntityRef(player))
+                            end)
+                        end
+                    end
+                end
+            end
+        end
+    end
+    self:ExplodeIpecacAtWalls(player, { { dir = dir, reach = reach } }, originPos)
+    return hit
+end
+
+function mod:UpdateDeadEye(player, hit)
+    if not safe(function() return player:HasCollectible(373) end) then return end
+    safe(function()
+        if hit then
+            player:AddDeadEyeCharge()
+        else
+            player:ClearDeadEyeCharge(true)
+        end
+        player:AddCacheFlags(CacheFlag.CACHE_DAMAGE)
+        player:EvaluateItems()
+    end)
+end
+
+function mod:DoSwing(player, dir, knifeTickMult, skipHit, skipMaw)
+    local reach = self:GetReach(player)
+
+    -- Attack animation follows the old mod: alternate Shoot / ShootB claws,
+    -- direction from the swing, duration clamped from the player's fire delay.
+    local cidv = cid(player)
+    local life = math.floor((player.MaxFireDelay or 10) + 0.5)
+    life = math.max(6, math.min(16, life))
+    local now = (Game() and Game():GetFrameCount()) or 0
+    self.attackStart[cidv] = now
+    self.attackUntil[cidv] = now + life
+    self.attackLife[cidv] = life
+    self.attackDir[cidv] = dirName(dir)
+    self.clawToggle[cidv] = not self.clawToggle[cidv]
+    self.attackAnim[cidv] = self.clawToggle[cidv] and "Shoot" or "ShootB"
+
+    self:SpawnSwing(player, dir, reach)
+    if knifeTickMult then
+        self:StartKnifeDot(player, dir, reach, knifeTickMult)
+    elseif not skipHit then
+        local hit = self:MeleeHit(player, dir, reach)
+        self:UpdateDeadEye(player, hit)
+    end
+end
+
+function mod:AddKnifeVolley(player, dir)
+    local key = cid(player)
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    local pending = self.knifeVolley[key]
+    if not pending or pending.frame ~= frame then
+        pending = { player = player, count = 0, dir = dir, frame = frame }
+        self.knifeVolley[key] = pending
+    end
+    pending.count = pending.count + 1
+end
+
+function mod:HideMomKnifeWeapon(player)
+    local weapon = safe(function() return player:GetWeapon(1) end)
+    if not weapon then return end
+    local wt = safe(function() return weapon:GetWeaponType() end)
+    if wt ~= WeaponType.WEAPON_KNIFE then return end
+    safe(function() weapon:SetCharge(0) end)
+    local main = safe(function() return weapon:GetMainEntity() end)
+    if main and safe(function() return main:Exists() end) then
+        safe(function() main.Visible = false end)
+        safe(function() main:SetColor(Color(0, 0, 0, 0), 0, 99999, true, false) end)
+    end
+end
+
+function mod:OnPrePlayerUpdate(player)
+    if self:EndingGuardActive() then return end
+    if not player or not self:IsZekrom(player) then return end
+    if not self.trisagionMode then self.trisagionMode = {} end
+    local key = cid(player)
+    if self.momKnifeMode[key]
+        and (safe(function() return player:GetCollectibleNum(114) end) or 0) <= 0 then
+        self.momKnifeMode[key] = nil
+        self.momKnifeCount[key] = nil
+    end
+    if self.spiritSwordMode[key]
+        and safe(function() return player:HasCollectible(ID_SPIRIT_SWORD) end) ~= true then
+        self.spiritSwordMode[key] = nil
+    end
+    if self.trisagionMode[key]
+        and safe(function() return player:HasCollectible(ID_TRISAGION) end) ~= true then
+        self.trisagionMode[key] = nil
+    end
+    local hasSword = safe(function() return player:HasCollectible(ID_SPIRIT_SWORD) end) == true
+    if hasSword then
+        safe(function() player:EnableWeaponType(WeaponType.WEAPON_SPIRIT_SWORD, false) end)
+        safe(function() player:EnableWeaponType(WeaponType.WEAPON_TEARS, false) end)
+        self.spiritSwordMode[key] = true
+    elseif self.spiritSwordMode[key] then
+        self.spiritSwordMode[key] = nil
+        safe(function() player:EnableWeaponType(WeaponType.WEAPON_SPIRIT_SWORD, true) end)
+        if not self.momKnifeMode[key] and not self.trisagionMode[key] then
+            safe(function() player:EnableWeaponType(WeaponType.WEAPON_TEARS, true) end)
+        end
+    end
+
+    local hasTrisagion = safe(function() return player:HasCollectible(ID_TRISAGION) end) == true
+    if hasTrisagion and not self:HasClawOverride(player) then
+        safe(function() player:EnableWeaponType(WeaponType.WEAPON_TEARS, false) end)
+        self.trisagionMode[key] = true
+    elseif self.trisagionMode[key] then
+        self.trisagionMode[key] = nil
+        if not self.momKnifeMode[key] and not self.spiritSwordMode[key] then
+            safe(function() player:EnableWeaponType(WeaponType.WEAPON_TEARS, true) end)
+        end
+    end
+
+    local clawActive = not self:HasClawOverride(player)
+    if clawActive then
+        safe(function() player:EnableWeaponType(WeaponType.WEAPON_TEARS, false) end)
+        self.tearsDisabled[key] = true
+    elseif self.tearsDisabled[key] then
+        self.tearsDisabled[key] = nil
+        if not self.momKnifeMode[key] and not self.spiritSwordMode[key]
+            and not self.trisagionMode[key] then
+            safe(function() player:EnableWeaponType(WeaponType.WEAPON_TEARS, true) end)
+        end
+    end
+
+    local hasTech = safe(function() return player:HasCollectible(68) end) == true
+    if hasTech and not self:HasClawOverride(player) then
+        safe(function() player:EnableWeaponType(WeaponType.WEAPON_LASER, false) end)
+        self.techLaserDisabled[key] = true
+    elseif self.techLaserDisabled[key] then
+        self.techLaserDisabled[key] = nil
+        if not self.momKnifeMode[key] and not self.spiritSwordMode[key]
+            and not self.trisagionMode[key] then
+            safe(function() player:EnableWeaponType(WeaponType.WEAPON_LASER, true) end)
+        end
+    end
+
+    local n = safe(function() player:GetCollectibleNum(114) end) or 0
+    if n <= 0 then return end
+    -- Inject before the vanilla weapon update so the held knife never renders.
+    safe(function() player:EnableWeaponType(WeaponType.WEAPON_KNIFE, false) end)
+    safe(function() player:EnableWeaponType(WeaponType.WEAPON_TEARS, false) end)
+    self:HideMomKnifeWeapon(player)
+end
+
+function mod:UpdateMomKnifeState(player)
+    local key = cid(player)
+    local n = safe(function() return player:GetCollectibleNum(114) end) or 0
+    if n > 0 then
+        self.momKnifeCount[key] = n
+        self.momKnifeMode[key] = true
+    elseif self.momKnifeMode[key] then
+        self.momKnifeMode[key] = nil
+        if not self.spiritSwordMode[key] and not self.trisagionMode[key] then
+            safe(function() player:EnableWeaponType(WeaponType.WEAPON_TEARS, true) end)
+        end
+        return
+    end
+    if not self.momKnifeMode[key] then return end
+
+    safe(function() player:EnableWeaponType(WeaponType.WEAPON_KNIFE, false) end)
+    safe(function() player:EnableWeaponType(WeaponType.WEAPON_TEARS, false) end)
+
+    self:HideMomKnifeWeapon(player)
+end
+
+function mod:OnKnifeInitOrUpdate(knife)
+    if self:EndingGuardActive() then return end
+    if not knife then return end
+    local spawner = safe(function() return knife.SpawnerEntity end)
+    local player = spawner and safe(function() return spawner:ToPlayer() end)
+    if not player then
+        player = safe(function() return knife:GetPlayer() end)
+    end
+    if not player or not self:IsZekrom(player) then return end
+    if not self.momKnifeMode[cid(player)] then return end
+    safe(function() knife.Visible = false end)
+    safe(function() knife:SetColor(Color(0, 0, 0, 0), 0, 99999, true, false) end)
+end
+
+function mod:StartKnifeDotVolley(player, claws, reach, origin)
+    local now = (Game() and Game():GetFrameCount()) or 0
+    table.insert(self.knifeDots, {
+        player = player,
+        claws = claws,
+        reach = reach,
+        pos = origin or player.Position,
+        nextTick = now,
+        untilFrame = now + 16,
+    })
+end
+
+function mod:StartKnifeDot(player, dir, reach, tickMult, origin)
+    local now = (Game() and Game():GetFrameCount()) or 0
+    table.insert(self.knifeDots, {
+        player = player,
+        dir = dir,
+        reach = reach,
+        pos = origin or player.Position,
+        tickMult = tickMult,
+        nextTick = now,
+        untilFrame = now + 16, -- Swing effect lasts 8 frames x delay 2.
+    })
+end
+
+function mod:OnFireKnife(knife)
+    if self:EndingGuardActive() then return end
+    if not knife then return end
+    local spawner = safe(function() return knife.SpawnerEntity end)
+    local player = spawner and safe(function() return spawner:ToPlayer() end)
+    if not player or not self:IsZekrom(player) then return end
+    if not self.momKnifeMode[cid(player)] then return end
+
+    safe(function() knife:Remove() end)
+end
+
+function mod:FindFamiliarOwner(familiar)
+    local owner = familiar and safe(function() return familiar.Player end)
+    if owner and self:IsZekrom(owner) then return owner end
+    local game = Game()
+    if game then
+        for i = 0, game:GetNumPlayers() - 1 do
+            local p = safe(function() return Isaac.GetPlayer(i) end)
+            if p and self:IsZekrom(p) then return p end
+        end
+    end
+    return owner
+end
+
+function mod:UpdateFamiliarClaws()
+    local game = Game()
+    if not game then return end
+    if (((game:GetFrameCount()) or 0) % 3) ~= 0 then return end
+    for _, ent in ipairs(self:GetCachedRoomEntities()) do
+        if ent and ent:Exists() and ent.Type == EntityType.ENTITY_TEAR then
+            local spawner = safe(function() return ent.SpawnerEntity end)
+            local familiar = spawner and safe(function() return spawner:ToFamiliar() end)
+            if familiar then
+                local variant = safe(function() return familiar.Variant end)
+                if variant == FAMILIAR_INCUBUS or variant == FAMILIAR_TWISTED_PAIR
+                    or variant == FAMILIAR_SMALL_BLOOD_CLOT
+                    or variant == FAMILIAR_CAINS_EYE then
+                    local owner = self:FindFamiliarOwner(familiar)
+                    if not owner or not self:HasClawOverride(owner) then
+                        -- Native familiar tears are suppressed; the per-attack
+                        -- FireFamiliarClaws path drives the copied claw instead.
+                        safe(function() ent:Remove() end)
+                    end
+                end
+            end
+        end
+    end
+end
+
+function mod:GetFamiliarClawScale(familiar)
+    local variant = safe(function() return familiar.Variant end)
+    if variant == FAMILIAR_INCUBUS then return 0.75 end
+    if variant == FAMILIAR_TWISTED_PAIR then return 0.375 end
+    if variant == FAMILIAR_CAINS_EYE then return 0.75 end
+    if variant == FAMILIAR_SMALL_BLOOD_CLOT then
+        local sub = safe(function() return familiar.SubType end) or 0
+        if sub == 2 then return 0.43 end
+        if sub == 3 then return 0.52 end
+        return 0.35
+    end
+    return 0
+end
+
+function mod:ClawFromFamiliar(owner, familiar, tear, dirOverride)
+    if not owner or not familiar then return end
+    local key = cid(owner)
+    local dir = dirOverride
+    if not dir then
+        local v = tear and safe(function() return tear.Velocity end)
+        dir = v and v:Length() > 0.01 and v:Normalized()
+            or DIRECTION_VECTOR[safe(function() return owner:GetFireDirection() end)] or Vector(0, 1)
+    end
+    if self:IsMirrorWorld() then dir = Vector(-dir.X, dir.Y) end
+    local reach = self:GetReach(owner)
+    local scale = self:GetFamiliarClawScale(familiar)
+    local dmg = self:GetClawBaseDamage(owner) * scale
+    self:SpawnSwing(owner, dir, reach, familiar.Position)
+    self:MeleeHit(owner, dir, reach, dmg, familiar.Position)
+end
+
+function mod:OnFireTear(tear)
+    if self:EndingGuardActive() then return end
+    if not tear then return end
+    local spawner = safe(function() return tear.SpawnerEntity end)
+    local familiar = spawner and safe(function() return spawner:ToFamiliar() end)
+    if familiar then
+        local variant = safe(function() return familiar.Variant end)
+        if variant == FAMILIAR_INCUBUS or variant == FAMILIAR_TWISTED_PAIR
+                    or variant == FAMILIAR_SMALL_BLOOD_CLOT
+                    or variant == FAMILIAR_CAINS_EYE then
+            local owner = self:FindFamiliarOwner(familiar)
+            if not owner or not self:HasClawOverride(owner) then
+                safe(function() tear:Remove() end)
+            end
+        end
+        return
+    end
+    local player = spawner and safe(function() return spawner:ToPlayer() end)
+    if not player then
+        local parent = safe(function() return tear.Parent end)
+        player = parent and safe(function() return parent:ToPlayer() end)
+    end
+    if not player then return end
+    local foundType = (PlayerType and PlayerType.BABY_FOUND_SOUL) or 59
+    if safe(function() return player:GetPlayerType() end) == foundType then
+        local game = Game()
+        if game then
+            for i = 0, game:GetNumPlayers() - 1 do
+                local z = safe(function() return Isaac.GetPlayer(i) end)
+                if z and self:IsZekrom(z)
+                    and safe(function() return z:GetTrinketMultiplier(TRINKET_FOUND_SOUL) end) > 0 then
+                    safe(function() tear:Remove() end)
+                    return
+                end
+            end
+        end
+    end
+    if not self:IsZekrom(player) then return end
+    -- With native attack overrides, let the game's own projectiles through.
+    if self:HasClawOverride(player) then return end
+    -- Native tears are only visual; the claw attack itself is driven by
+    -- UpdateNormalClaw so the attack multiplier is exact.
+    safe(function() SFXManager():Stop(SoundEffect.SOUND_TEARS_FIRE) end)
+    safe(function() tear:Remove() end)
+end
+
+function mod:OnEffectUpdate(eff)
+    if self:EndingGuardActive() then return end
+    if not eff then return end
+    local key = GetPtrHash(eff)
+    local st = self.swingState[key]
+    if not st then return end
+    st.frames = st.frames + 1
+    local spr = safe(function() return eff:GetSprite() end)
+    local finished = spr and safe(function() return spr:IsFinished("Swing") end)
+    if (finished and not st.linger) or st.frames > (st.life or 24) then
+        self.swingState[key] = nil
+        safe(function() eff:Remove() end)
+    end
+end
+
+-- ============================================================ Fusion Bolt
+function mod:FindBoltTarget()
+    local best, bestHp = nil, -1
+    for _, ent in ipairs(safe(function() return Isaac.GetRoomEntities() end) or {}) do
+        if ent and ent:Exists() and not ent:IsDead() then
+            local isEnemy = safe(function() return ent:IsActiveEnemy(false) end)
+            local friendly = safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end)
+            if isEnemy and not friendly then
+                local hp = safe(function() return ent.HitPoints end) or 0
+                if hp > bestHp then
+                    best, bestHp = ent, hp
+                end
+            end
+        end
+    end
+    return best
+end
+
+function mod:UpdateBoltRoom(player)
+    local key = cid(player)
+    local idx = safe(function() return Game():GetLevel():GetCurrentRoomIndex() end) or 0
+    if self.boltRoomIdx[key] ~= idx then
+        self.boltRoomIdx[key] = idx
+        self.boltFirstUsed[key] = nil
+        self.boltLadderActive[key] = nil
+    end
+end
+
+function mod:ChainLightning(player, pos)
+    if not player or not pos then return end
+    if not self.boltLadderActive[cid(player)] then return end
+    local best, bestDist = nil, 120
+    for _, ent in ipairs(self:GetCachedRoomEntities()) do
+        if ent and ent:Exists() and not ent:IsDead()
+            and safe(function() return ent:IsActiveEnemy(false) end)
+            and not safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end) then
+            local d = (ent.Position - pos):Length()
+            if d > 1 and d < bestDist then best, bestDist = ent, d end
+        end
+    end
+    safe(function()
+        Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.CHAIN_LIGHTNING, 0,
+            pos, Vector.Zero, player)
+    end)
+    if best then
+        safe(function() best:TakeDamage((player.Damage or 3.5) * 0.5, 0, EntityRef(player), 0) end)
+    end
+end
+
+function mod:UseFusionBolt(player)
+    self:UpdateBoltRoom(player)
+    local key = cid(player)
+    if safe(function() return player:HasCollectible(ID_JACOBS_LADDER) end) then
+        -- With Jacob's Ladder the bolt is always the shockwave version:
+        -- 1.5 ATK full-screen damage every second for 10 seconds.
+        self:StartJacobWave(player)
+        return
+    end
+    if not self.boltFirstUsed[key] then
+        self.boltFirstUsed[key] = true
+        -- Grant Jacob's Ladder-style chaining for this room and the ring.
+        self.boltLadderActive[key] = true
+        for i = 1, 8 do
+            local a = (i - 1) / 8 * math.pi * 2
+            safe(function()
+                local fx = Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.CHAIN_LIGHTNING, 0,
+                    player.Position + Vector(math.cos(a), math.sin(a)) * 28,
+                    Vector.Zero, player)
+                if fx then
+                    -- The vanilla chain-lightning effect deals 0.1.
+                    -- Damage is applied explicitly below instead.
+                    safe(function() fx.CollisionDamage = 0 end)
+                end
+            end)
+        end
+        local arcDmg = (player.Damage or 3.5) * 0.5
+        local hitRing = {}
+        for _, ent in ipairs(self:GetCachedRoomEntities()) do
+            if ent and ent:Exists() and not ent:IsDead()
+                and safe(function() return ent:IsActiveEnemy(false) end)
+                and not safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end) then
+                local ptr = GetPtrHash(ent)
+                if not hitRing[ptr] and (ent.Position - player.Position):Length() <= 140 then
+                    hitRing[ptr] = true
+                    safe(function() ent:TakeDamage(arcDmg, 0, EntityRef(player), 0) end)
+                end
+            end
+        end
+        self:Log("Fusion first use: Jacob's Ladder ring")
+        return
+    end
+    self:CastFusionBolt(player)
+end
+
+function mod:StartJacobWave(player)
+    if not player then return end
+    local key = cid(player)
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    if not self.jacobWaves then self.jacobWaves = {} end
+    self.jacobWaves[key] = {
+        owner = player,
+        damage = (player.Damage or 3.5) * 1.0,
+        nextTick = frame + 30,
+        untilFrame = frame + 300,
+    }
+    safe(function()
+        Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.SIREN_RING, 0,
+            player.Position, Vector.Zero, player)
+    end)
+    self:Log("Fusion Jacob wave: 1.0xATK/s for 10s")
+end
+
+function mod:UpdateJacobWaves()
+    if not self.jacobWaves or next(self.jacobWaves) == nil then return end
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    for key, wave in pairs(self.jacobWaves) do
+        local owner = wave.owner
+        if frame > wave.untilFrame or not owner or not owner:Exists()
+            or safe(function() return owner:IsDead() end) then
+            self.jacobWaves[key] = nil
+        elseif frame >= wave.nextTick then
+            wave.nextTick = frame + 30
+            for _, ent in ipairs(self:GetCachedRoomEntities()) do
+                if ent and ent:Exists() and not ent:IsDead()
+                    and safe(function() return ent:IsActiveEnemy(false) end)
+                    and not safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end) then
+                    safe(function() ent:TakeDamage(wave.damage, 0, EntityRef(owner), 0) end)
+                end
+            end
+        end
+    end
+end
+
+function mod:CastFusionBolt(player)
+    local room = safe(function() return Game():GetRoom() end)
+    local target = self:FindBoltTarget()
+    local pos
+    if target then
+        pos = target.Position
+    elseif room then
+        pos = safe(function() return room:GetCenterPos() end) or player.Position
+    else
+        pos = player.Position
+    end
+
+    local dmg = 8 * (player.Damage or 3.5)
+
+    -- Purple pillar. CRACK_THE_SKY is the vanilla light pillar effect.
+    local pillar = safe(function()
+        return Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.CRACK_THE_SKY, 0, pos, Vector.Zero, player)
+    end)
+    if pillar then
+        safe(function() pillar:SetColor(Color(0.65, 0.35, 1.0, 1.0), 0, 99999, true, false) end)
+    else
+        -- Fallback: enlarged claw effect.
+        if not swingVariant then self:ResolveTypes() end
+        if swingVariant then
+            local fx = safe(function()
+                return Isaac.Spawn(EntityType.ENTITY_EFFECT, swingVariant, 0, pos, Vector.Zero, player)
+            end)
+            if fx then
+                local spr = safe(function() return fx:GetSprite() end)
+                if spr then
+                    safe(function() spr:Play("Swing", true) end)
+                    safe(function() spr.Scale = Vector(2.5, 2.5) end)
+                end
+                safe(function() fx:SetColor(Color(0.55, 0.3, 1.0, 1.0), 0, 99999, true, true) end)
+                self.swingState[GetPtrHash(fx)] = { frames = 0 }
+            end
+        end
+    end
+
+    for _, ent in ipairs(safe(function() return Isaac.GetRoomEntities() end) or {}) do
+        if ent and ent:Exists() and not ent:IsDead() then
+            local isEnemy = safe(function() return ent:IsActiveEnemy(false) end)
+            local friendly = safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end)
+            if isEnemy and not friendly then
+                if (ent.Position - pos):Length() <= 95 then
+                    safe(function() ent:TakeDamage(dmg, 0, EntityRef(player), 0) end)
+                    safe(function() ent:SetWeaknessCountdown(600) end)
+                end
+            end
+        end
+    end
+
+    self:Log("Fusion Bolt dmg=" .. tostring(math.floor(dmg)) .. " at " .. tostring(pos.X) .. "," .. tostring(pos.Y))
+end
+
+function mod:OnUseCard(card, player)
+    if not player or not self:IsZekrom(player) then return end
+    if not Card or card ~= Card.CARD_REVERSE_HANGED_MAN then return end
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    self.hangedBuffUntil[cid(player)] = frame + 30 * 60
+    self:Log("Reverse Hanged Man buff 30s")
+end
+
+function mod:OnUseItem(itemId, _, player)
+    if self:EndingGuardActive() then return end
+    if itemId == 127 then
+        self.forceLevelResetAt = ((Game() and Game():GetFrameCount()) or 0) + 30
+        self:Log("forget-me-now used: schedule reset")
+    end
+    if not player or not self:IsZekrom(player) then return nil end
+    if not boltId then self:ResolveTypes() end
+    if not boltId or itemId ~= boltId then return nil end
+    self:UseFusionBolt(player)
+
+    -- Short casting animation (old mod: Head<dir>Charge for 10 frames).
+    local now = (Game() and Game():GetFrameCount()) or 0
+    local cidv = cid(player)
+    local dir = safe(function() return player:GetFireDirection() end)
+    local name = ({ [Direction.LEFT] = "Left", [Direction.UP] = "Up",
+                    [Direction.RIGHT] = "Right", [Direction.DOWN] = "Down" })[dir] or "Down"
+    self.attackAnim[cidv] = "Charge"
+    self.attackStart[cidv] = now
+    self.attackUntil[cidv] = now + 10
+    self.attackLife[cidv] = 10
+    self.attackDir[cidv] = name
+    return true
+end
+
+-- ============================================================ pickups / charge
+function mod:OnPrePickupCollision(pickup, collider)
+    if self:EndingGuardActive() then return nil end
+    if not pickup or not collider then return nil end
+    local player = safe(function() return collider:ToPlayer() end)
+    if not player then return nil end
+    -- End chest (5.340) / challenge trophy (5.370): stop mod before the
+    -- ending/cutscene starts, instead of waiting for boss death.
+    if pickup.Variant == 340 or pickup.Variant == 370 then
+        local stage = safe(function() return Game():GetLevel():GetStage() end) or 0
+        local hasPhoto = safe(function() return player:HasCollectible(327) end)
+            or safe(function() return player:HasCollectible(328) end)
+        local guard = false
+        if pickup.Variant == 370 then
+            -- Challenge trophy is always a real ending.
+            guard = true
+        elseif pickup.Variant == 340 then
+            if stage == 10 and hasPhoto then
+                -- Sheol/Cathedral + Polaroid/Negative -> Dark Room/Chest.
+                guard = false
+            elseif stage >= 10 and stage <= 11 then
+                -- Stage 10 without photo or stage 11 chest -> ending CG.
+                guard = true
+            else
+                -- A chest spawned outside the ending locations returns to the
+                -- title screen and counts a win streak, but plays no CG.
+                guard = false
+            end
+        end
+        if guard then
+            self.endingGuard = "chest"
+            self:Log("ending chest/trophy: guard on stage=" .. tostring(stage))
+        else
+            self:Log("ending chest ignored stage=" .. tostring(stage)
+                .. " photo=" .. tostring(hasPhoto))
+        end
+        return nil
+    end
+    if not self:IsZekrom(player) then return nil end
+
+    -- Charged Key (e5.30.4) gives 6 charge/energy.
+    local keyVariant = (PickupVariant and PickupVariant.PICKUP_KEY) or 30
+    local chargedSub = (KeySubType and KeySubType.KEY_CHARGED) or 4
+    if pickup.Variant == keyVariant and pickup.SubType == chargedSub then
+        if safe(function() return pickup:Exists() end) then
+            self.bumChargeGuard[cid(player)] = ((Game() and Game():GetFrameCount()) or 0) + 6
+            safe(function() pickup:Remove() end)
+            self:AddChargeGain(player, 6, "chargedkey")
+            self:Log("charged key +6 energy=" .. tostring(self:GetEnergy(player)))
+        end
+        return true
+    end
+
+    if pickup.Variant ~= PICKUP_BATTERY then return nil end
+
+    -- Small=2, normal=6, golden=6, mega=12.
+    local sub = pickup.SubType
+    local value = 6
+    if sub == 2 then value = 2
+    elseif sub == 3 then value = 12
+    elseif sub == 4 then value = 6
+    end
+
+
+    if not safe(function() return pickup:Exists() end) then return true end
+    self.bumChargeGuard[cid(player)] = ((Game() and Game():GetFrameCount()) or 0) + 6
+    safe(function() pickup:Remove() end)
+    local beforeEnergy = self:GetEnergy(player)
+    local beforeCharge = getCharge(player, 0)
+    local beforeTotal = self:GetActiveTotal(player, 0)
+    self:AddChargeGain(player, value, "battery")
+    local afterEnergy = self:GetEnergy(player)
+    local afterCharge = getCharge(player, 0)
+    local afterTotal = self:GetActiveTotal(player, 0)
+    if afterEnergy == beforeEnergy and afterCharge == beforeCharge
+        and afterTotal == beforeTotal then
+        -- If neither the active nor energy changed, the pickup would be lost;
+        -- force the value into energy.
+        local gain = value
+        if self:HasBirthright(player) then gain = gain * 2 end
+        self:AddEnergyRaw(player, gain)
+        afterEnergy = self:GetEnergy(player)
+    end
+    self:Log("battery +" .. tostring(value) .. " energy=" .. tostring(beforeEnergy)
+        .. "->" .. tostring(afterEnergy) .. " charge=" .. tostring(beforeCharge)
+        .. "->" .. tostring(afterCharge) .. " cap=" .. tostring(self:GetEnergyCap(player))
+        .. (afterEnergy == beforeEnergy and afterCharge == beforeCharge and " (capped/no-op)" or ""))
+    return true
+end
+
+function mod:ConvertChargeOverflow(player)
+    local slots = {
+        ActiveSlot and ActiveSlot.SLOT_PRIMARY or 0,
+        ActiveSlot and ActiveSlot.SLOT_POCKET or 2,
+    }
+    for _, slot in ipairs(slots) do
+        local maxTotal = self:GetActiveTotalMax(player, slot)
+        if maxTotal > 0 then
+            local total = self:GetActiveTotal(player, slot)
+            if total > maxTotal then
+                local unit = self:GetChargeUnit(player, slot)
+                local points = math.floor((total - maxTotal) / unit + 0.5)
+                if points > 0 then self:AddEnergyRaw(player, points) end
+                safe(function() player:SetActiveCharge(maxTotal, slot) end)
+            end
+        end
+    end
+end
+
+-- ============================================================ kills (4.5 Volt / Jumper Cables)
+function mod:OnEntityKill(ent)
+    if not ent then return end
+    if ent.Type == 951 and ent.Variant == 0 then
+        local stage = safe(function() return Game():GetLevel():GetStage() end) or 0
+        if stage == 13 then
+            -- Wait for the actual cutscene instead of guarding during death anim.
+            self.pendingNightmareEnding = true
+            self:Log("Beast death stage13: waiting for cutscene")
+        else
+            self:Log("Beast death ignored stage=" .. tostring(stage))
+        end
+    end
+    if self:EndingGuardActive() then return end
+    local ptr = GetPtrHash(ent)
+    local mark = self.clawKillMarks[ptr]
+    if mark then
+        self.clawKillMarks[ptr] = nil
+        local frame = (Game() and Game():GetFrameCount()) or 0
+        if (self.hangedBuffUntil[cid(mark.player)] or 0) > frame
+            and frame - (mark.frame or 0) <= 4 then
+            safe(function()
+                Isaac.Spawn(EntityType.ENTITY_PICKUP, PickupVariant.PICKUP_COIN, 1,
+                    ent.Position, Vector.Zero, mark.player)
+            end)
+        end
+    end
+    local isEnemy = safe(function() return ent:IsActiveEnemy(false) end)
+    if not isEnemy then return end
+    local game = Game()
+    if not game then return end
+    for i = 0, game:GetNumPlayers() - 1 do
+        local player = safe(function() return Isaac.GetPlayer(i) end)
+        if player and self:IsZekrom(player) then
+            local key = cid(player)
+            -- Jumper Cables only counts kills while held, and only calls the
+            -- charge routine on every 15th kill. 4.5 Volt is damage-based and
+            -- is handled entirely in OnEntityTakeDmg; it must not charge on kill.
+            if safe(function() return player:HasCollectible(ID_CABLES) end) then
+                self.killCount[key] = (self.killCount[key] or 0) + 1
+                if self.killCount[key] % 15 == 0 then
+                    local slot = ActiveSlot and ActiveSlot.SLOT_PRIMARY or 0
+                    local add = self:HasBirthright(player) and 2 or 1
+                    self:AddChargeToSlot(player, slot, add)
+                    self:Log("Jumper Cables 15 kills: +" .. tostring(add) .. " charge")
+                end
+            end
+        end
+    end
+end
+
+-- ============================================================ per-frame upkeep
+function mod:EnsureFlight(player)
+    safe(function() player.CanFly = true end)
+end
+
+function mod:EnsureFusionBolt(player)
+    if not self.boltInitialized then self.boltInitialized = {} end
+    if not boltId then self:ResolveTypes() end
+    if not boltId then return end
+
+    local pocketSlot = ActiveSlot and ActiveSlot.SLOT_POCKET or 2
+    local primarySlot = ActiveSlot and ActiveSlot.SLOT_PRIMARY or 0
+
+    -- Fusion Bolt starts in the pocket/card active, as in the old mod.
+    if getActiveItem(player, primarySlot) == boltId then
+        safe(function() player:RemoveCollectible(boltId) end)
+    end
+    local added = false
+    if getActiveItem(player, pocketSlot) ~= boltId then
+        -- Put it into the pocket active/card slot directly. Never fall back to
+        -- AddCollectible without a slot: that creates a temporary primary
+        -- Fusion Bolt, which is exactly what we must avoid.
+        safe(function() player:SetPocketActiveItem(boltId, pocketSlot, true) end)
+        if getActiveItem(player, pocketSlot) ~= boltId then
+            safe(function() player:AddCollectible(boltId, 2, false, pocketSlot) end)
+        end
+        added = true
+    end
+    if getActiveItem(player, primarySlot) == boltId then
+        safe(function() player:RemoveCollectible(boltId) end)
+    end
+    local key = cid(player)
+    if getActiveItem(player, pocketSlot) == boltId then
+        -- Only initialize the charge when the item was just created (or on a
+        -- brand-new run). Never overwrite an existing saved charge on restart
+        -- or on every new floor; that was turning a 2x charge back into 1x.
+        if added or (not self.continuedRun and not self.boltInitialized[key]) then
+            local maxTotal = self:GetActiveTotalMax(player, pocketSlot)
+            if not maxTotal or maxTotal <= 0 then maxTotal = 4 end
+            safe(function() player:SetActiveCharge(maxTotal, pocketSlot) end)
+        end
+        self.boltInitialized[key] = true
+    end
+end
+
+function mod:EnsureStartingItems(player)
+    -- players.xml already grants these; this is a safety net for odd load orders.
+    if not safe(function() return player:HasCollectible(ID_BATTERY) end) then
+        safe(function() player:AddCollectible(ID_BATTERY, 0, false) end)
+    end
+    if not safe(function() return player:HasTrinket(TRINKET_BULB) end) then
+        safe(function() player:AddTrinket(TRINKET_BULB) end)
+    end
+end
+
+function mod:EnsureBlackHearts(player)
+    -- players.xml (REPENTOGON "blackhearts") normally does this. Only patch the
+    -- completely empty fresh spawn so a continued/damaged run is never refilled.
+    local black = safe(function() return player:GetBlackHearts() end) or 0
+    local red = safe(function() return player:GetHearts() end) or 0
+    local soul = safe(function() return player:GetSoulHearts() end) or 0
+    local max = safe(function() return player:GetMaxHearts() end) or 0
+    if black == 0 and red == 0 and soul == 0 and max == 0 then
+        safe(function() player:AddBlackHearts(6) end)
+    end
+end
+
+-- Base charge granted by a room clear, before 4.5 Volt suppression.
+function mod:GetClearCharge(room)
+    local rtype = safe(function() return room:GetType() end)
+    if RoomType and RoomType.ROOM_BOSSRUSH and rtype == RoomType.ROOM_BOSSRUSH then return 2 end
+    if RoomType and RoomType.ROOM_CHALLENGE and rtype == RoomType.ROOM_CHALLENGE then return 1 end
+    local shape = safe(function() return room:GetRoomShape() end)
+    if shape and RoomShape then
+        if (RoomShape.ROOMSHAPE_2x2 and shape == RoomShape.ROOMSHAPE_2x2)
+            or (RoomShape.ROOMSHAPE_LTL and shape == RoomShape.ROOMSHAPE_LTL)
+            or (RoomShape.ROOMSHAPE_LTR and shape == RoomShape.ROOMSHAPE_LTR)
+            or (RoomShape.ROOMSHAPE_LBL and shape == RoomShape.ROOMSHAPE_LBL)
+            or (RoomShape.ROOMSHAPE_LBR and shape == RoomShape.ROOMSHAPE_LBR) then
+            return 2
+        end
+    end
+    return 1
+end
+
+function mod:OnPreRoomTriggerClear()
+    local player = safe(function() return Isaac.GetPlayer(0) end)
+    if not player or not self:IsZekrom(player) then return end
+    self.preClearCharge[cid(player)] = self:GetActiveTotal(player, 0)
+end
+
+function mod:OnPostRoomTriggerClear()
+    if self:EndingGuardActive() then return end
+    local player = safe(function() return Isaac.GetPlayer(0) end)
+    if not player or not self:IsZekrom(player) then return end
+    local game = Game()
+    local room = game and safe(function() return game:GetRoom() end)
+    if not room then return end
+    local level = game:GetLevel()
+    local idx = safe(function() return level:GetCurrentRoomIndex() end) or 0
+    if self.clearGranted[idx] then return end
+    self.clearGranted[idx] = true
+
+    local key = cid(player)
+    local before = self.preClearCharge[key]
+    if before == nil then before = self:GetActiveTotal(player, 0) end
+    local current = self:GetActiveTotal(player, 0)
+    local unit = self:GetChargeUnit(player, 0)
+    local native = math.floor((current - before) / unit + 0.5)
+    local amount = self:GetClearCharge(room)
+    if amount <= 0 then return end
+    local desired = amount
+    if self:HasBirthright(player) then desired = desired * 2 end
+    local needed = math.max(0, desired - native)
+    self:Log("room clear callback native=" .. tostring(native)
+        .. " desired=" .. tostring(desired) .. " needed=" .. tostring(needed))
+    if needed > 0 then
+        local mainItem = self:GetMainActive(player)
+        if mainItem ~= boltId and (mainItem == 0
+            or self:IsMainActiveFull(player) or self:IsOneShotActive(player)) then
+            -- No usable active: grant the room-clear payout as energy right now.
+            local cap = self:GetEnergyCap(player)
+            local current = self.energy[key] or 0
+            local v = math.min(cap, current + needed)
+            if v ~= current then
+                self.energy[key] = v
+                self.pendingBulbRefresh[key] = true
+                self:Log("room clear energy +" .. tostring(v - current)
+                    .. " energy=" .. tostring(v))
+            end
+        else
+            if not self.pendingRoomCharge then self.pendingRoomCharge = {} end
+            self.pendingRoomCharge[key] = { player = player, amount = needed }
+        end
+    end
+end
+
+function mod:UpdateRoomClear()
+    local game = Game()
+    local room = game and safe(function() return game:GetRoom() end)
+    if not room then return end
+    local level = safe(function() return game:GetLevel() end)
+    local idx = safe(function() return level:GetCurrentRoomIndex() end) or 0
+    local clear = safe(function() return room:IsClear() end) or false
+    local player = safe(function() return Isaac.GetPlayer(0) end)
+    if not player or not self:IsZekrom(player) then return end
+    local roomKey = cid(player)
+
+    if self.clearRoom ~= idx then
+        self.clearRoom = idx
+        self.clearWas = clear
+        self.greedWave = safe(function() return level.GreedModeWave end)
+        return
+    end
+
+    self.clearWas = clear
+
+    if game:IsGreedMode() then
+        local wave = safe(function() return game:GetLevel().GreedModeWave end)
+        if wave and self.greedWave and wave > self.greedWave then
+            if not safe(function() return player:HasCollectible(ID_VOLT) end) then
+                self:AddChargeGain(player, 1, "greed")
+            end
+        end
+        if wave then self.greedWave = wave end
+    end
+end
+
+function mod:OnPrePlayerAddHearts(player, amount, addHealthType, optionalArg)
+    if not player or not self:IsZekrom(player) or not amount or amount <= 0 then return nil end
+    local redType = (AddHealthType and AddHealthType.RED) or 1
+    local maxType = (AddHealthType and AddHealthType.MAX) or 2
+    if addHealthType == redType or addHealthType == maxType then
+        -- Black-heart character: heart containers / red heart heal become black hearts.
+        safe(function() player:AddBlackHearts(amount) end)
+        return 0
+    end
+    return nil
+end
+
+function mod:OnEntityTakeDmg(ent, amount, flags, source, countdown)
+    if self:EndingGuardActive() then return nil end
+    if not ent or not amount or amount <= 0 then return nil end
+    local victim = safe(function() return ent:ToPlayer() end)
+    if victim and self:IsZekrom(victim)
+        and safe(function() return victim:HasCollectible(156) end) then
+        -- Nun's Habit: taking damage grants 1 charge; full active -> 1 energy.
+        self:AddChargeToSlot(victim, 0, 1)
+    end
+    if not safe(function() return ent:IsActiveEnemy(false) end) then return nil end
+    local src = safe(function() return source and source.Entity end)
+    if not src then src = safe(function() return source and source:GetEntity() end) end
+    local player = src and safe(function() return src:ToPlayer() end)
+    if not player or not self:IsZekrom(player) then return nil end
+    if not safe(function() return player:HasCollectible(ID_VOLT) end) then return nil end
+
+    local key = cid(player)
+    -- 4.5 Volt only counts actual damage dealt. MC_ENTITY_TAKE_DMG gives the
+    -- pre-damage amount, so clamp it to the enemy's current HP; otherwise high
+    -- claw overkill would generate energy far too quickly.
+    local hp = safe(function() return ent.HitPoints end) or amount
+    if hp <= 0 then return nil end
+    local actual = math.min(amount, hp)
+    local dmg = (self.voltDamage[key] or 0) + actual
+    local threshold = self.voltThreshold and self.voltThreshold[key]
+    if not threshold then
+        local stage = safe(function() return Game():GetLevel():GetStage() end) or 1
+        threshold = 40 + 20 * math.max(1, stage)
+        if not self.voltThreshold then self.voltThreshold = {} end
+        self.voltThreshold[key] = threshold
+    end
+    while dmg >= threshold do
+        self:AddChargeGain(player, 1, "volt")
+        dmg = dmg - threshold
+    end
+    self.voltDamage[key] = dmg
+    return nil
+end
+
+function mod:IsMirrorWorld()
+    -- HasMirrorDimension() is true on the whole Downpour/Dross floor, including
+    -- the normal area. Only invert when the player is actually in dimension 1
+    -- (Dimension.MIRROR), otherwise normal Downpour attacks become reversed.
+    local dim = safe(function() return Game():GetLevel():GetDimension() end)
+    local has = safe(function() return Game():GetLevel():HasMirrorDimension() end)
+    return has == true and dim == Dimension.MIRROR
+end
+
+function mod:IsFeared(player)
+    return (safe(function() return player:GetFearCountdown() end) or 0) > 0
+end
+
+function mod:IsShootHeld(player)
+    if not player then return false end
+    local ci = safe(function() return player.ControllerIndex end) or 0
+    local actions = {
+        ButtonAction.ACTION_SHOOTLEFT,
+        ButtonAction.ACTION_SHOOTRIGHT,
+        ButtonAction.ACTION_SHOOTUP,
+        ButtonAction.ACTION_SHOOTDOWN,
+    }
+    for _, action in ipairs(actions) do
+        if safe(function() return Input.IsActionPressed(action, ci) end) then return true end
+    end
+    return false
+end
+
+function mod:GetShootVector(player)
+    local actionDirs = {
+        { ButtonAction.ACTION_SHOOTLEFT, Vector(-1, 0) },
+        { ButtonAction.ACTION_SHOOTRIGHT, Vector(1, 0) },
+        { ButtonAction.ACTION_SHOOTUP, Vector(0, -1) },
+        { ButtonAction.ACTION_SHOOTDOWN, Vector(0, 1) },
+    }
+    local controllerIndex = safe(function() return player.ControllerIndex end) or 0
+    local dir = nil
+    for _, entry in ipairs(actionDirs) do
+        if safe(function() return Input.IsActionPressed(entry[1], controllerIndex) end) then
+            dir = dir and (dir + entry[2]) or entry[2]
+        end
+    end
+    if not dir then return nil end
+    dir = dir:Normalized()
+    if dir:Length() < 0.01 then return nil end
+    if self:IsMirrorWorld() then dir = Vector(-dir.X, dir.Y) end
+    return dir
+end
+
+function mod:FireFamiliarClaws(owner, dir, count, knifeMode, damageMult)
+    if not owner or not dir then return end
+    for _, ent in ipairs(self:GetCachedRoomEntities()) do
+        if ent and ent:Exists() and ent.Type == EntityType.ENTITY_FAMILIAR then
+            local fam = safe(function() return ent:ToFamiliar() end)
+            if fam then
+                local variant = safe(function() return fam.Variant end)
+                if variant == FAMILIAR_INCUBUS or variant == FAMILIAR_TWISTED_PAIR
+                    or variant == FAMILIAR_SMALL_BLOOD_CLOT
+                    or variant == FAMILIAR_CAINS_EYE then
+                    local famOwner = self:FindFamiliarOwner(fam)
+                    if famOwner and GetPtrHash(famOwner) == GetPtrHash(owner) then
+                        local baseAngle = dir:GetAngleDegrees()
+                        local scale = self:GetFamiliarClawScale(fam) * (damageMult or 1.0)
+                        local reach = self:GetReach(owner)
+                        local claws = {}
+                        local visual = self:GetClawVisualSet(count)
+                        for i = 1, count do
+                            local offset = (i - 1 - (count - 1) / 2) * 18
+                            local a = math.rad(baseAngle + offset)
+                            local d = Vector(math.cos(a), math.sin(a))
+                            if knifeMode then
+                                if visual[i] then self:SpawnSwing(owner, d, reach, fam.Position) end
+                                claws[i] = { dir = d, reach = reach,
+                                    damage = self:GetClawBaseDamage(owner) * 0.5 * scale,
+                                    procs = self:RollClawProcs(owner), spawned = {}, hit = false }
+                            else
+                                if visual[i] then self:SpawnSwing(owner, d, reach, fam.Position) end
+                                claws[i] = { dir = d, reach = reach,
+                                    damage = self:GetClawBaseDamage(owner) * scale,
+                                    procs = self:RollClawProcs(owner), spawned = {}, hit = false }
+                            end
+                        end
+                        if knifeMode then
+                            self:StartKnifeDotVolley(owner, claws, reach, fam.Position)
+                        else
+                            self:MeleeHitVolley(owner, claws, fam.Position)
+                            self:FinalizeVolleyDeadEye(owner, claws)
+                        end
+                    end
+                elseif variant == FAMILIAR_CAINS_EYE then
+                    local famOwner = self:FindFamiliarOwner(fam)
+                    if famOwner and GetPtrHash(famOwner) == GetPtrHash(owner) then
+                        local dirs = { Vector(1, 0), Vector(-1, 0), Vector(0, 1), Vector(0, -1) }
+                        local d = dirs[math.random(1, 4)]
+                        local reach = self:GetReach(owner)
+                        local claws = { {
+                            dir = d, reach = reach,
+                            damage = self:GetClawBaseDamage(owner) * 0.75 * (damageMult or 1.0),
+                            procs = self:RollClawProcs(owner), spawned = {}, hit = false,
+                        } }
+                        self:SpawnSwing(owner, d, reach, fam.Position)
+                        if knifeMode then
+                            self:StartKnifeDotVolley(owner, claws, reach, fam.Position)
+                        else
+                            self:MeleeHitVolley(owner, claws, fam.Position)
+                            self:FinalizeVolleyDeadEye(owner, claws)
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+function mod:GetClawVisualSet(count)
+    local set = {}
+    if count <= 4 then
+        for i = 1, count do set[i] = true end
+        return set
+    end
+    -- Four evenly spaced samples across the full fan, including both edges.
+    for k = 1, 4 do
+        local idx = math.floor((k - 1) * (count - 1) / 3 + 0.5) + 1
+        set[idx] = true
+    end
+    return set
+end
+
+function mod:FinalizeVolleyDeadEye(player, claws)
+    if not safe(function() return player:HasCollectible(373) end) then return end
+    for _, c in ipairs(claws) do
+        if c.hit then
+            safe(function() player:AddDeadEyeCharge() end)
+        else
+            safe(function() player:ClearDeadEyeCharge(true) end)
+        end
+    end
+end
+
+function mod:FireSpiritSwordBeam(player, dir)
+    if not safe(function() return player:HasCollectible(ID_SPIRIT_SWORD) end) then return end
+    local hearts = (safe(function() return player:GetHearts() end) or 0)
+        + (safe(function() return player:GetSoulHearts() end) or 0)
+        + (safe(function() return player:GetBlackHearts() end) or 0)
+    local containers = safe(function() return player:GetMaxHearts() end) or 0
+    if hearts < containers then return end
+    local tearEnt = safe(function()
+        return Isaac.Spawn(EntityType.ENTITY_TEAR, TearVariant.SWORD_BEAM, 0,
+            player.Position + dir * 20, dir * 10, player)
+    end)
+    local tear = tearEnt and safe(function() return tearEnt:ToTear() end)
+    if not tear then return end
+    safe(function() tear.CollisionDamage = 2 + (player.Damage or 3.5) end)
+    safe(function() tear.TearFlags = player.TearFlags end)
+    safe(function() tear.Velocity = dir * 10 end)
+end
+
+function mod:FireLeadPencilBurst(player, dir)
+    if not player or not dir then return end
+    local baseAngle = dir:GetAngleDegrees()
+    for i = 1, 12 do
+        local offset = (i - 1 - 11 / 2) * 4
+        local a = math.rad(baseAngle + offset)
+        local v = Vector(math.cos(a), math.sin(a))
+        local ent = safe(function()
+            return Isaac.Spawn(EntityType.ENTITY_TEAR, TearVariant.BLUE, 0,
+                player.Position + dir * 20, v * 10, player)
+        end)
+        local tear = ent and safe(function() return ent:ToTear() end)
+        if tear then
+            safe(function() tear.CollisionDamage = (player.Damage or 3.5) end)
+            safe(function() tear.TearFlags = player.TearFlags end)
+        end
+    end
+    self:Log("Lead Pencil burst: 12 tears")
+end
+
+function mod:AddLeadPencilAttacks(player, count, dir)
+    if not player or not count or count <= 0 then return end
+    if not safe(function() return player:HasCollectible(ID_LEAD_PENCIL) end) then return end
+    local key = cid(player)
+    self.leadPencilCount[key] = (self.leadPencilCount[key] or 0) + count
+    while self.leadPencilCount[key] >= 15 do
+        self.leadPencilCount[key] = self.leadPencilCount[key] - 15
+        self:FireLeadPencilBurst(player, dir)
+    end
+end
+
+function mod:TryLokiHorns(player, dir)
+    if not player or not dir then return end
+    if not safe(function() return player:HasCollectible(ID_LOKI_HORNS) end) then return end
+    local luck = safe(function() return player.Luck end) or 0
+    local chance = math.min(1.0, math.max(0.0, (5 * luck + 25) / 100))
+    if math.random() >= chance then return end
+
+    local ax, ay = math.abs(dir.X), math.abs(dir.Y)
+    local skip
+    if ax >= ay then
+        skip = dir.X >= 0 and Vector(1, 0) or Vector(-1, 0)
+    else
+        skip = dir.Y >= 0 and Vector(0, 1) or Vector(0, -1)
+    end
+    local dirs = { Vector(1, 0), Vector(-1, 0), Vector(0, 1), Vector(0, -1) }
+    local fired = 0
+    for _, d in ipairs(dirs) do
+        if d.X ~= skip.X or d.Y ~= skip.Y then
+            self:DoSwing(player, d)
+            fired = fired + 1
+        end
+    end
+    self:Log("Loki's Horns proc: " .. tostring(fired) .. " extra claws")
+end
+
+function mod:PlayClawSound()
+    if not self.clawSoundId or self.clawSoundId <= 0 then
+        -- Unique file name avoids colliding with vanilla/other mod sound IDs.
+        local id = safe(function() return Isaac.GetSoundIdByName("zekrom decapattack") end)
+        if id and id > 0 then
+            self.clawSoundId = id
+            self:Log("claw sound id=" .. tostring(id))
+        end
+    end
+    if self.clawSoundId and self.clawSoundId > 0 then
+        safe(function() SFXManager():Play(self.clawSoundId, 1, 0, false, 1) end)
+    end
+end
+
+function mod:GetChocolateT(player)
+    local mfd = safe(function() return player.MaxFireDelay end) or 10
+    return 30.0 / (mfd + 1)
+end
+
+function mod:GetChocolateChargeMultiplier(player, heldFrames)
+    if not safe(function() return player:HasCollectible(69) end) then return 1.0 end
+    local t = self:GetChocolateT(player)
+    local maxN = math.max(1, math.floor(75.0 / t))
+    local n = math.min(maxN, math.max(0, math.floor(heldFrames / 2)))
+    return math.max(1.0, n * t / 75.0 * 4.0)
+end
+
+function mod:UpdateCurseEye(player)
+    if not safe(function() return player:HasCollectible(ID_CURSE_EYE) end) then
+        local key = cid(player)
+        self.curseEye[key] = nil
+        self.curseEyeQueue[key] = nil
+        return false
+    end
+    if self:HasClawOverride(player) then
+        local key = cid(player)
+        self.curseEye[key] = nil
+        self.curseEyeQueue[key] = nil
+        return false
+    end
+
+    if not self.curseEyeLastDir then self.curseEyeLastDir = {} end
+    local key = cid(player)
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    local knifeMode = self.momKnifeMode[key] == true
+    if safe(function() return player:IsDead() end) or self:IsFeared(player) then
+        self.curseEye[key] = nil
+        self.curseEyeQueue[key] = nil
+        return true
+    end
+
+    local queue = self.curseEyeQueue[key]
+    if queue then
+        if frame >= queue.nextFrame then
+            if queue.remaining > 0 then
+                self:PerformChargedClaw(player, queue.dir, queue.mult or 1.0, queue.knife)
+                queue.remaining = queue.remaining - 1
+                queue.nextFrame = frame + (queue.interval or 6)
+            end
+        end
+        if queue.remaining <= 0 then self.curseEyeQueue[key] = nil end
+        return true
+    end
+
+    if safe(function() return player:IsDead() end) or self:IsFeared(player) then
+        self.curseEye[key] = nil
+        return true
+    end
+
+    local crossDir = self:GetCrosshairDir(player)
+    local crosshair = crossDir ~= nil
+    local held = self:IsShootHeld(player) or crosshair
+    local heldDir = crossDir or self:GetShootVector(player)
+    if heldDir then self.curseEyeLastDir[key] = heldDir end
+    local dir = heldDir or self.curseEyeLastDir[key]
+        or DIRECTION_VECTOR[safe(function() return player:GetFireDirection() end)] or Vector(0, 1)
+    local t = self:GetChocolateT(player)
+
+    if t >= 30 then
+        -- No charging: while held, start a 5-hit burst every 0.2s.
+        local state = self.curseEye[key]
+        if held then
+            if not state then
+                self.curseEye[key] = { nextBurst = frame, dir = dir }
+                state = self.curseEye[key]
+            end
+            if heldDir then state.dir = heldDir end
+            if frame >= (state.nextBurst or 0) then
+                local mult = 1.0
+                if safe(function() return player:HasCollectible(69) end) then
+                    mult = t / 75.0 * 4.0
+                end
+                self.curseEyeQueue[key] = {
+                    remaining = 5, nextFrame = frame, dir = state.dir,
+                    knife = knifeMode, mult = mult, interval = 2,
+                }
+                state.nextBurst = frame + 12
+            end
+        else
+            self.curseEye[key] = nil
+        end
+        return true
+    end
+
+    local maxFrames = math.max(1, math.floor((2.0 / t) * 60))
+    local state = self.curseEye[key]
+    if held then
+        if not state then
+            state = { start = frame, dir = dir }
+            self.curseEye[key] = state
+        elseif heldDir then
+            state.dir = heldDir
+        end
+        local charged = state and (frame - state.start) or 0
+        if not (crosshair and charged >= maxFrames) then
+            return true
+        end
+    end
+
+    if state then
+        local charged = math.min(maxFrames, math.max(0, frame - state.start))
+        local fraction = math.max(0, math.min(1, charged / maxFrames))
+        local attacks = 1 + math.floor(fraction * 4 + 0.00001)
+        local mult = self:GetChocolateChargeMultiplier(player, charged)
+        self.curseEye[key] = nil
+        self.curseEyeQueue[key] = {
+            remaining = attacks,
+            nextFrame = frame,
+            dir = state.dir,
+            knife = knifeMode,
+            mult = mult,
+            interval = 2,
+        }
+        self:Log("Curse Eye release attacks=" .. tostring(attacks)
+            .. " mult=" .. tostring(mult))
+    end
+    return true
+end
+
+function mod:PerformChargedClaw(player, dir, mult, knifeMode)
+    if not dir or not mult or mult <= 0 then return end
+    if knifeMode then
+        self:UpdateMomKnifeClaw(player, dir, mult)
+    else
+        self:UpdateNormalClaw(player, dir, mult)
+    end
+end
+
+function mod:UpdateChocolateMilk(player)
+    if not self.chocLastDir then self.chocLastDir = {} end
+    if self:HasClawOverride(player) then
+        self.choc[cid(player)] = nil
+        return false
+    end
+    if not safe(function() return player:HasCollectible(69) end) then
+        self.choc[cid(player)] = nil
+        return false
+    end
+    local key = cid(player)
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    local crossDir = self:GetCrosshairDir(player)
+    local crosshair = crossDir ~= nil
+    local shootHeld = self:IsShootHeld(player) or crosshair
+    local heldDir = crossDir or self:GetShootVector(player)
+    if heldDir then self.chocLastDir[key] = heldDir end
+    local knifeMode = self.momKnifeMode[key] == true
+    local t = self:GetChocolateT(player)
+
+    if safe(function() return player:IsDead() end) or self:IsFeared(player) then
+        self.choc[key] = nil
+        return true
+    end
+
+    if t >= 30 then
+        -- Very high fire rate: no charge, 30 attacks per second while held.
+        local dir = heldDir or self.chocLastDir[key]
+            or DIRECTION_VECTOR[safe(function() return player:GetFireDirection() end)] or Vector(0, 1)
+        if shootHeld and frame >= (self.clawNextFire[key] or 0) then
+            local mult = t / 75.0 * 4.0
+            self:PerformChargedClaw(player, dir, mult, knifeMode)
+            self.clawNextFire[key] = frame + 2
+        end
+        return true
+    end
+
+    local maxN = math.max(1, math.floor(75.0 / t))
+    local state = self.choc[key]
+    if shootHeld then
+        local dir = heldDir or self.chocLastDir[key]
+            or DIRECTION_VECTOR[safe(function() return player:GetFireDirection() end)] or Vector(0, 1)
+        if not state then
+            state = { start = frame, dir = dir }
+            self.choc[key] = state
+        elseif heldDir then
+            state.dir = heldDir
+        end
+        local n = state and math.min(maxN, math.floor((frame - state.start) / 2)) or 0
+        if not (crosshair and n >= maxN) then
+            return true
+        end
+    end
+
+    if state then
+        local n = math.min(maxN, math.floor((frame - state.start) / 2))
+        if n >= 2 then
+            self:PerformChargedClaw(player, state.dir, n * t / 75.0 * 4.0, knifeMode)
+        end
+        self.choc[key] = nil
+    end
+    return true
+end
+
+function mod:FireGreedCoinTear(player, dir)
+    if not player or not dir then return end
+    local hasCoin = (safe(function() return player.Coins end) or 0) > 0
+    local dmg = hasCoin and ((player.Damage or 3.5) * 1.5 + 10) or (player.Damage or 3.5)
+    if hasCoin then safe(function() player:AddCoins(-1) end) end
+    local tear = safe(function()
+        local e = Isaac.Spawn(EntityType.ENTITY_TEAR, TearVariant.BLUE, 0,
+            player.Position + dir * 20, dir * 10, player)
+        return e and e:ToTear()
+    end)
+    if tear then
+        safe(function() tear.CollisionDamage = dmg end)
+        safe(function() tear.TearFlags = player.TearFlags end)
+        safe(function() tear:AddTearFlags(TearFlags.TEAR_GREED_COIN) end)
+    end
+    self:Log("Eye of Greed coin tear dmg=" .. tostring(math.floor(dmg)))
+end
+
+function mod:AddGreedEyeAttack(player, dir)
+    if not player or not dir then return end
+    if not safe(function() return player:HasCollectible(ID_EYE_GREED) end) then return end
+    local key = cid(player)
+    self.greedEyeCount[key] = (self.greedEyeCount[key] or 0) + 1
+    if self.greedEyeCount[key] >= 20 then
+        self.greedEyeCount[key] = self.greedEyeCount[key] - 20
+        self:FireGreedCoinTear(player, dir)
+    end
+end
+
+function mod:MaybeDropKeeperCoin(player, pos)
+    if not player or not pos then return end
+    if not safe(function() return player:HasCollectible(ID_HEAD_KEEPER) end) then return end
+    if math.random() >= 0.05 then return end
+    safe(function()
+        Isaac.Spawn(EntityType.ENTITY_PICKUP, PickupVariant.PICKUP_COIN, 1,
+            pos, Vector.Zero, player)
+    end)
+end
+
+function mod:TryMomsEye(player, dir)
+    if not player or not dir then return end
+    if not safe(function() return player:HasCollectible(ID_MOMS_EYE) end) then return end
+    local luck = safe(function() return player.Luck end) or 0
+    local chance = math.min(1.0, math.max(0.0, (luck * 10 + 50) / 100))
+    if math.random() >= chance then return end
+    self:DoSwing(player, Vector(-dir.X, -dir.Y))
+    self:Log("Mom's Eye proc: backward claw")
+end
+
+function mod:TryEyeTumor(player)
+    if not player then return end
+    if not safe(function() return player:HasCollectible(ID_EYE_TUMOR) end) then return end
+    local n = math.random(0, 3)
+    for i = 1, n do
+        local a = math.random() * math.pi * 2
+        self:DoSwing(player, Vector(math.cos(a), math.sin(a)))
+    end
+    if n > 0 then self:Log("Eye Tumor proc: " .. tostring(n) .. " extra claws") end
+end
+
+function mod:FireFoundSoulClaws(owner, dir, count, knifeMode, damageMult)
+    if not owner or not dir or not count then return end
+    local trinkets = safe(function() return owner:GetTrinketMultiplier(TRINKET_FOUND_SOUL) end) or 0
+    if trinkets <= 0 and safe(function() return owner:HasTrinket(TRINKET_FOUND_SOUL) end) then
+        trinkets = 1
+    end
+    if trinkets <= 0 then return end
+    local scale = 0.5
+    if trinkets >= 3 then scale = 1.0 elseif trinkets == 2 then scale = 0.75 end
+    scale = scale * (damageMult or 1.0)
+    local foundType = (PlayerType and PlayerType.BABY_FOUND_SOUL) or 59
+    local game = Game()
+    local total = game and game:GetNumPlayers() or 1
+    for i = 0, total - 1 do
+        local soul = safe(function() return Isaac.GetPlayer(i) end)
+        if soul and soul ~= owner and safe(function() return soul:GetPlayerType() end) == foundType then
+            local reach = self:GetReach(owner)
+            local claws = {}
+            for k = 1, count do
+                local offset = (k - 1 - (count - 1) / 2) * 18
+                local a = math.rad(dir:GetAngleDegrees() + offset)
+                local d = Vector(math.cos(a), math.sin(a))
+                self:SpawnSwing(owner, d, reach, soul.Position)
+                claws[k] = { dir = d, reach = reach,
+                    damage = self:GetClawBaseDamage(owner) * scale,
+                    procs = self:RollClawProcs(owner), spawned = {}, hit = false }
+            end
+            if knifeMode then
+                self:StartKnifeDotVolley(owner, claws, reach, soul.Position)
+            else
+                self:MeleeHitVolley(owner, claws, soul.Position)
+                self:FinalizeVolleyDeadEye(owner, claws)
+            end
+        end
+    end
+end
+
+function mod:SpawnC531Tear(player, dir)
+    if not player or not dir then return end
+    local variant = (TearVariant and TearVariant.BALLOON) or 35
+    local speed = safe(function() return player.ShotSpeed end) or 1.0
+    if speed <= 0 then speed = 1.0 end
+    local pos = player.Position + dir * 12
+    local tear = safe(function()
+        return Isaac.Spawn(EntityType.ENTITY_TEAR, variant, 0, pos,
+            dir * (speed * 10.0), player)
+    end)
+    if not tear then return end
+    local t = safe(function() return tear:ToTear() end)
+    if not t then return end
+    -- No claw/attack multiplier: use the player's base tear damage.
+    safe(function() t.CollisionDamage = player.Damage end)
+    safe(function() t.TearFlags = player.TearFlags end)
+    safe(function() t.Scale = 1.0 end)
+    safe(function() t.Height = -20 end)
+    safe(function() t.FallingAcceleration = 1.0 end)
+    safe(function() t.FallingSpeed = -1.0 end)
+end
+
+function mod:HasAntiGravity(player)
+    return player and safe(function() return player:HasCollectible(222) end) == true
+end
+
+function mod:HasCrosshair(player)
+    return player and safe(function() return player:HasCollectible(394) end) == true
+end
+
+function mod:GetCrosshairDir(player)
+    if not self:HasCrosshair(player) then return nil end
+
+    -- Marked's actual crosshair is an EffectVariant.TARGET entity. On controller
+    -- this is the authoritative aim point; the mouse is only the fallback.
+    local targetVariant = (EffectVariant and EffectVariant.TARGET) or 30
+    for _, ent in ipairs(self:GetCachedRoomEntities()) do
+        if ent and ent:Exists() and ent.Type == EntityType.ENTITY_EFFECT
+            and safe(function() return ent.Variant end) == targetVariant then
+            local d = ent.Position - player.Position
+            if d:Length() >= 0.01 then
+                d = d:Normalized()
+                if self:IsMirrorWorld() then d = Vector(-d.X, d.Y) end
+                return d
+            end
+        end
+    end
+
+    local mouse = safe(function() return Input.GetMousePosition(true) end)
+    if not mouse then return nil end
+    local d = mouse - player.Position
+    if d:Length() < 0.01 then return nil end
+    d = d:Normalized()
+    if self:IsMirrorWorld() then d = Vector(-d.X, d.Y) end
+    return d
+end
+
+function mod:UpdateNormalClaw(player, forcedDir, forcedMult)
+    local key = cid(player)
+    if self:HasClawOverride(player) then return end
+    if self.momKnifeMode[key] then return end
+    if safe(function() return player:IsDead() end) then return end
+    if self:IsFeared(player) then return end
+    local dir = forcedDir
+    if not dir then dir = self:GetCrosshairDir(player) end
+    if not dir then dir = self:GetShootVector(player) end
+    if not dir then return end
+
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    if not forcedMult and frame < (self.clawNextFire[key] or 0) then return end
+    local damageMult = forcedMult or 1.0
+    self:PlayClawSound()
+
+    local count = self:GetClawAttackCount(player)
+    self:AddLeadPencilAttacks(player, 1, dir)
+    self:AddGreedEyeAttack(player, dir)
+    local baseAngle = dir:GetAngleDegrees()
+    local reach = self:GetReach(player)
+    local baseDmg = self:GetClawBaseDamage(player) * damageMult
+    local claws = {}
+    local visual = self:GetClawVisualSet(count)
+    local firstVisual = true
+    for i = 1, count do
+        local offset = (i - 1 - (count - 1) / 2) * 18
+        local a = math.rad(baseAngle + offset)
+        local d = Vector(math.cos(a), math.sin(a))
+        if visual[i] then
+            self:DoSwing(player, d, nil, true, not firstVisual)
+            firstVisual = false
+        end
+        claws[i] = { dir = d, reach = reach, damage = baseDmg,
+            procs = self:RollClawProcs(player), spawned = {}, hit = false,
+            hitTargets = self:HasAntiGravity(player) and {} or nil }
+    end
+    self:MeleeHitVolley(player, claws)
+    self:FinalizeVolleyDeadEye(player, claws)
+    if safe(function() return player:HasCollectible(531) end) == true
+        and not self:HasC531Override(player) then
+        local ck = cid(player)
+        self.c531Shots[ck] = (self.c531Shots[ck] or 0) + 1
+        if self.c531Shots[ck] % 3 == 0 then
+            self:SpawnC531Tear(player, dir)
+        end
+    end
+
+    if self:HasAntiGravity(player) then
+        if not self.lingeringClaws then self.lingeringClaws = {} end
+        local untilFrame = frame + 54
+        for _, c in ipairs(claws) do
+            self.lingeringClaws[#self.lingeringClaws + 1] = {
+                owner = player, claw = c, origin = player.Position, untilFrame = untilFrame }
+        end
+    end
+    self:FireSpiritSwordBeam(player, dir)
+    self:FireFamiliarClaws(player, dir, count, false, damageMult)
+    local bookworm = safe(function() return player:HasPlayerForm(PlayerForm.PLAYERFORM_BOOK_WORM) end)
+    if bookworm and math.random() < 0.25 then
+        self:DoSwing(player, dir)
+    end
+    self:TryLokiHorns(player, dir)
+    self:TryMomsEye(player, dir)
+    self:TryEyeTumor(player)
+    self:FireFoundSoulClaws(player, dir, count, false, damageMult)
+    if not forcedMult then
+        self.clawNextFire[key] = frame + math.max(1, math.floor(player.MaxFireDelay or 10))
+    end
+end
+
+function mod:UpdateLingeringClaws()
+    if not self.lingeringClaws or #self.lingeringClaws == 0 then return end
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    if frame % 2 ~= 0 then return end
+    for i = #self.lingeringClaws, 1, -1 do
+        local z = self.lingeringClaws[i]
+        local owner = z.owner
+        if frame > z.untilFrame or not owner or not owner:Exists()
+            or safe(function() return owner:IsDead() end) then
+            table.remove(self.lingeringClaws, i)
+        else
+            self:MeleeHitVolley(owner, { z.claw }, z.origin, true)
+        end
+    end
+end
+
+function mod:GetClawAttackCount(player)
+    if not self.hangedBuffUntil then self.hangedBuffUntil = {} end
+    local count = 1
+    -- Inner Eye: +2 (triple shot). Reverse Hanged Man gives the same effect.
+    if safe(function() return player:HasCollectible(2) end)
+        or (self.hangedBuffUntil[cid(player)] or 0) > ((Game() and Game():GetFrameCount()) or 0) then
+        count = count + 2
+    end
+    -- Conjoined transformation (internally PLAYERFORM_BABY): +2.
+    if safe(function() return player:HasPlayerForm(PlayerForm.PLAYERFORM_BABY) end) then count = count + 2 end
+    -- Other multi-shot items, additive to the attack multiplier.
+    if safe(function() return player:HasCollectible(153) end) then count = count + 3 end -- Mutant Spider
+    if safe(function() return player:HasCollectible(245) end) then count = count + 1 end -- 20/20
+    if safe(function() return player:HasCollectible(358) end) then count = count + 1 end -- The Wiz
+    if count > 20 then count = 20 end
+    return count
+end
+
+function mod:UpdateTearVolleys()
+    for key, volley in pairs(self.tearVolley) do
+        self.tearVolley[key] = nil
+        local player = volley.player
+        if player and safe(function() return player:Exists() end) and not player:IsDead() then
+            local target = self:GetClawAttackCount(player)
+            local have = #volley.dirs
+            if have < target then
+                local base = volley.dirs[1] or Vector(0, 1)
+                local baseAngle = base:GetAngleDegrees()
+                local spread = 18
+                for i = have + 1, target do
+                    local offset = (i - 1 - (target - 1) / 2) * spread
+                    local a = math.rad(baseAngle + offset)
+                    self:DoSwing(player, Vector(math.cos(a), math.sin(a)))
+                end
+            end
+        end
+    end
+end
+
+function mod:UpdateKnifeVolleys()
+    for key, pending in pairs(self.knifeVolley) do
+        self.knifeVolley[key] = nil
+        if pending and pending.player and safe(function() return pending.player:Exists() end) then
+            local count = self:GetClawAttackCount(pending.player)
+            local tickMult = 1.5 + (count - 1)
+            self:DoSwing(pending.player, pending.dir, tickMult)
+        end
+    end
+end
+
+function mod:UpdateKnifeDots()
+    local now = (Game() and Game():GetFrameCount()) or 0
+    for i = #self.knifeDots, 1, -1 do
+        local d = self.knifeDots[i]
+        if not d.player or not safe(function() return d.player:Exists() end) or now >= d.untilFrame then
+            table.remove(self.knifeDots, i)
+        else
+            while d.nextTick <= now and d.nextTick < d.untilFrame do
+                if d.claws then
+                    self:MeleeHitVolley(d.player, d.claws, d.pos)
+                else
+                    self:MeleeHit(d.player, d.dir, d.reach,
+                        (d.player.Damage or 3.5) * d.tickMult, d.pos)
+                end
+                d.nextTick = d.nextTick + 3
+            end
+        end
+    end
+end
+
+function mod:UpdateMomKnifeClaw(player, forcedDir, forcedMult)
+    local key = cid(player)
+    if self:HasClawOverride(player) then return end
+    if not self.momKnifeMode[key] then return end
+    if safe(function() return player:IsDead() end) then return end
+    if self:IsFeared(player) then return end
+    local dir = forcedDir
+    if not dir then dir = self:GetCrosshairDir(player) end
+    if not dir then dir = self:GetShootVector(player) end
+    if not dir then return end
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    if not forcedMult and frame < (self.clawNextFire[key] or 0) then return end
+    local damageMult = forcedMult or 1.0
+    self:PlayClawSound()
+
+    local count = self:GetClawAttackCount(player)
+    self:AddLeadPencilAttacks(player, 1, dir)
+    self:AddGreedEyeAttack(player, dir)
+    local baseAngle = dir:GetAngleDegrees()
+    local reach = self:GetReach(player)
+    local claws = {}
+    local visual = self:GetClawVisualSet(count)
+    local firstVisual = true
+    for i = 1, count do
+        local offset = (i - 1 - (count - 1) / 2) * 18
+        local a = math.rad(baseAngle + offset)
+        local d = Vector(math.cos(a), math.sin(a))
+        if visual[i] then
+            self:DoSwing(player, d, nil, true, not firstVisual)
+            firstVisual = false
+        end
+        claws[i] = { dir = d, reach = reach, damage = self:GetClawBaseDamage(player) * 0.5 * damageMult,
+            procs = self:RollClawProcs(player), spawned = {}, hit = false }
+    end
+    self:StartKnifeDotVolley(player, claws, reach)
+    self:FireSpiritSwordBeam(player, dir)
+    self:FireFamiliarClaws(player, dir, count, true, damageMult)
+    self:TryLokiHorns(player, dir)
+    self:TryMomsEye(player, dir)
+    self:TryEyeTumor(player)
+    self:FireFoundSoulClaws(player, dir, count, true, damageMult)
+    if not forcedMult then
+        local delay = math.max(1, math.floor(player.MaxFireDelay or 10))
+        self.clawNextFire[key] = frame + delay
+    end
+end
+
+function mod:RechargeMainFromEnergy(player)
+    if not player then return end
+    local slot = ActiveSlot and ActiveSlot.SLOT_PRIMARY or 0
+    local item = getActiveItem(player, slot)
+    if not item or item == 0 then return end
+    local base = self:GetBaseMaxCharge(player, slot)
+    if base <= 0 then return end
+    local normal = getCharge(player, slot)
+    if normal >= base then return end
+
+    local key = cid(player)
+    local energy = self:GetEnergy(player)
+    if energy <= 0 then return end
+    local timed = self:IsTimedActive(player, slot)
+    local unit = self:GetChargeUnit(player, slot)
+    local maxTotal = self:GetActiveTotalMax(player, slot)
+    local total = self:GetActiveTotal(player, slot)
+    local addRaw = base - normal
+    local use = timed and 1 or math.min(energy, addRaw)
+    if use <= 0 then return end
+    local add = timed and addRaw or use * unit
+    local target = math.min(maxTotal, total + add)
+    safe(function() player:SetActiveCharge(target, slot) end)
+
+    -- Only energy that actually filled the NORMAL bar is consumed. Never
+    -- spend energy to top up the Battery bar.
+    local gained = math.max(0, getCharge(player, slot) - normal)
+    local used = timed and ((gained > 0) and 1 or 0) or math.min(use, gained)
+    if used > 0 then
+        self.energy[key] = energy - used
+        self:QueueBulbRefresh(player)
+        self:Log("recharge from energy used=" .. tostring(used)
+            .. " normal=" .. tostring(normal) .. "->" .. tostring(getCharge(player, slot))
+            .. " energy=" .. tostring(self:GetEnergy(player)))
+    end
+end
+
+function mod:OnPostUseItem(itemId, rng, player, useFlags, slot, customVarData, discharge, remove)
+    if self:EndingGuardActive() then return end
+    if not player or not self:IsZekrom(player) then return end
+    if itemId == 422 then
+        if not self.hourglassReset then self.hourglassReset = {} end
+        self.hourglassReset[cid(player)] = true
+        return
+    end
+    local primary = ActiveSlot and ActiveSlot.SLOT_PRIMARY or 0
+    if slot ~= primary then return end
+    local key = cid(player)
+    -- MC_POST_USE_ITEM runs before the item is discharged. Wait one update so
+    -- the discharge has actually happened, then refill from stored energy.
+    self.rechargePending[key] = ((Game() and Game():GetFrameCount()) or 0) + 1
+end
+
+function mod:OnPostEffectInit(effect)
+    if not effect or safe(function() return effect.Variant end) ~= EffectVariant.BATTERY then return end
+    local spawner = safe(function() return effect.SpawnerEntity end)
+    if not spawner then return end
+    local slotType = (EntityType and EntityType.ENTITY_SLOT) or 6
+    if safe(function() return spawner.Type end) ~= slotType then return end
+    local player = safe(function() return Isaac.GetPlayer(0) end)
+    if not player or not self:IsZekrom(player) then return end
+    if self:CanActiveAcceptCharge(player) then return end
+    local n = math.random(1, 3)
+    self:AddEnergyRaw(player, n)
+    self:Log("battery beggar random charge -> energy " .. tostring(n))
+end
+
+function mod:IsBeastAlive()
+    for _, ent in ipairs(safe(function() return Isaac.GetRoomEntities() end) or {}) do
+        if ent and ent:Exists() and not ent:IsDead() and ent.Type == 951 then
+            return true
+        end
+    end
+    return false
+end
+
+function mod:EndingGuardActive()
+    if not self.endingGuard then return false end
+    if self.endingGuard == "dogma" or self.endingGuard == "scene" then
+        local room = safe(function() return Game():GetRoom() end)
+        -- During the Dogma video the room is still clear; do NOT query room
+        -- entities while the video/cutscene is running.
+        if not room or safe(function() return room:IsClear() end) then
+            return true
+        end
+        if self:IsBeastAlive() then
+            self.endingGuard = nil
+            self:Log("Beast fight started: ending guard off")
+            return false
+        end
+    end
+    return true
+end
+
+function mod:CheckBatteryBumPayout(player)
+    if not player then return end
+    local key = cid(player)
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    local total = self:GetActiveTotal(player, 0)
+    local last = self.activeTotalSeen[key]
+    self.activeTotalSeen[key] = total
+    if not last or total <= last then return end
+    if (self.bumChargeGuard[key] or -1) >= frame then return end
+
+    local near = false
+    for _, ent in ipairs(self:GetCachedRoomEntities()) do
+        if ent and ent:Exists() and ent.Type == ((EntityType and EntityType.ENTITY_SLOT) or 6)
+            and ent.Variant == 13 and (ent.Position - player.Position):Length() <= 120 then
+            near = true
+            break
+        end
+    end
+    if not near then return end
+
+    local maxTotal = self:GetActiveTotalMax(player, 0)
+    if self:GetMainActive(player) == 0 or (maxTotal > 0 and last >= maxTotal) then
+        -- Battery Bum overcharged a full item (or there is no active). Revert
+        -- the overcharge and grant the payout as energy instead.
+        safe(function() player:SetActiveCharge(last, 0) end)
+        local n = math.random(1, 3)
+        self:AddEnergyRaw(player, n)
+        self:Log("battery bum full -> energy " .. tostring(n)
+            .. " charge=" .. tostring(total) .. "->" .. tostring(last))
+    end
+end
+
+function mod:ResetAfterHourglass(player)
+    if not player then return end
+    local key = cid(player)
+    self.clawNextFire[key] = 0
+    self.attackStart[key] = nil
+    self.attackUntil[key] = nil
+    self.attackLife[key] = nil
+    self.attackAnim[key] = nil
+    self.attackDir[key] = nil
+    self.hurtStart[key] = nil
+    self.hurtUntil[key] = nil
+    self.choc[key] = nil
+    self.chocLastDir[key] = nil
+    self.curseEye[key] = nil
+    self.curseEyeQueue[key] = nil
+    self.curseEyeLastDir[key] = nil
+    self.rechargePending[key] = nil
+    self.activeTotalSeen[key] = nil
+    self.deathStart[key] = nil
+    self.currentAnim[key] = nil
+    self.knifeVolley[key] = nil
+    for i = #self.knifeDots, 1, -1 do
+        if self.knifeDots[i].player == player then table.remove(self.knifeDots, i) end
+    end
+    local dir = safe(function() return player:GetFireDirection() end)
+    local name = ({ [Direction.LEFT] = "Left", [Direction.UP] = "Up",
+                    [Direction.RIGHT] = "Right", [Direction.DOWN] = "Down" })[dir] or "Down"
+    safe(function()
+        local spr = player:GetSprite()
+        spr:Play("Idle" .. name, true)
+        spr:SetFrame(0)
+    end)
+    self:Log("glowing hourglass state reset")
+end
+
+function mod:OnPostUpdate()
+    if self:EndingGuardActive() then return end
+    if not self.postStarted then
+        self.postStarted = true
+        self:Log("post update start")
+    end
+    local game = Game()
+    if not game then return end
+    local roomNow = safe(function() return game:GetRoom() end)
+    local levelNow = safe(function() return game:GetLevel() end)
+    if not roomNow or not levelNow then return end
+    local roomTypeNow = safe(function() return roomNow:GetType() end)
+    local stageNow = safe(function() return levelNow:GetStage() end)
+    if roomTypeNow == 0 or (stageNow and stageNow <= 0) then return end
+    if not self.hourglassReset then self.hourglassReset = {} end
+    if self.forceLevelResetAt
+        and ((game:GetFrameCount()) or 0) >= self.forceLevelResetAt then
+        self.forceLevelResetAt = nil
+        self.forceLevelReset = true
+    end
+    if self.forceLevelReset then
+        self.forceLevelReset = false
+        for i = 0, game:GetNumPlayers() - 1 do
+            local rp = safe(function() return Isaac.GetPlayer(i) end)
+            if rp and self:IsZekrom(rp) then
+                self:ResetLevelVisualState(rp)
+                self:Log("force level visual reset")
+            end
+        end
+    end
+    local diceNow = roomTypeNow == ((RoomType and RoomType.ROOM_DICE) or 21)
+    if diceNow and not self.wasDiceRoom then
+        self:Log("entered dice room")
+    elseif self.wasDiceRoom and not diceNow then
+        self.forceLevelReset = true
+        self:Log("left dice room: force reset")
+    end
+    self.wasDiceRoom = diceNow
+    self:UpdateRoomClear()
+    self:UpdateFamiliarClaws()
+    for i = 0, game:GetNumPlayers() - 1 do
+        local rp = safe(function() return Isaac.GetPlayer(i) end)
+        if rp and self:IsZekrom(rp) then
+            local rk = cid(rp)
+            local due = self.rechargePending[rk]
+            if due and ((game:GetFrameCount()) or 0) >= due then
+                self.rechargePending[rk] = nil
+                self:RechargeMainFromEnergy(rp)
+            end
+        end
+    end
+    for i = 0, game:GetNumPlayers() - 1 do
+        local p = safe(function() return Isaac.GetPlayer(i) end)
+        if p and self:IsZekrom(p) then
+            local pkey = cid(p)
+            local ptr = GetPtrHash(p)
+            local frameNow = (Game() and Game():GetFrameCount()) or 0
+            if not self.playerPtr[pkey] then
+                self.playerPtr[pkey] = ptr
+            elseif self.playerPtr[pkey] ~= ptr and frameNow > 10 then
+                self.playerPtr[pkey] = ptr
+                self:ResetLevelVisualState(p)
+                self:Log("player entity changed: visual state reset")
+            end
+            if not self.initDone[pkey] then
+                self:ResetPlayerState(p)
+                self:EnsureFlight(p)
+                self:Log("deferred player init")
+            end
+            if self.hourglassReset[pkey] then
+                self.hourglassReset[pkey] = nil
+                self:ResetAfterHourglass(p)
+            end
+            if self.pendingBulbRefresh and self.pendingBulbRefresh[pkey] then
+                self.pendingBulbRefresh[pkey] = nil
+                self:RefreshBulbStats(p)
+            end
+            local pendingCharge = self.pendingRoomCharge and self.pendingRoomCharge[pkey]
+            if pendingCharge then
+                self.pendingRoomCharge[pkey] = nil
+                if pendingCharge.player == p then
+                    self:GrantRoomClearCharge(p, pendingCharge.amount, pendingCharge.amount)
+                end
+            end
+            if self.pendingOneShotCharge[pkey] then
+                self.pendingOneShotCharge[pkey] = nil
+                self:RechargeOneShotFromEnergy(p)
+            end
+            self:CheckBatteryBumPayout(p)
+            self:UpdateMawCharge(p)
+            self:UpdateMomKnifeState(p)
+            self:UpdateBoltRoom(p)
+            if not self:UpdateCurseEye(p) then
+                if not self:UpdateChocolateMilk(p) then
+                    self:UpdateNormalClaw(p)
+                    self:UpdateMomKnifeClaw(p)
+                end
+            end
+        end
+    end
+    -- Vanilla camera aim shift is allowed while shooting. Once the attack key
+    -- is released, snap the focus back to Zekrom's body once.
+    local camPlayer = safe(function() return Isaac.GetPlayer(0) end)
+    if camPlayer and self:IsZekrom(camPlayer) then
+        if not self.cameraShootHeld then self.cameraShootHeld = {} end
+        local camKey = cid(camPlayer)
+        local held = self:IsShootHeld(camPlayer)
+        if self.cameraShootHeld[camKey] and not held then
+            local camera = safe(function() return game:GetCamera() end)
+            if camera then
+                safe(function() camera:SetFocusPosition(camPlayer.Position) end)
+            end
+        end
+        self.cameraShootHeld[camKey] = held
+    end
+
+    self:UpdateKnifeVolleys()
+    self:UpdateKnifeDots()
+    self:UpdateLingeringClaws()
+    self:UpdateJacobWaves()
+    self:TrackBombs()
+    local frameNow = safe(function() return game:GetFrameCount() end) or 0
+    if frameNow % 60 == 0 then
+        for i = 0, game:GetNumPlayers() - 1 do
+            local p = safe(function() return Isaac.GetPlayer(i) end)
+            if p and self:IsZekrom(p) then
+                local v = self:GetEnergy(p)
+                self.lastKnownEnergy = v
+                if v ~= self.lastSavedEnergy then
+                    self.lastSavedEnergy = v
+                    safe(function() self:SaveData(tostring(math.floor(v))) end)
+                    self:Log("energy autosave=" .. tostring(math.floor(v)))
+                end
+                break
+            end
+        end
+    end
+    for i = 0, game:GetNumPlayers() - 1 do
+        local player = safe(function() return Isaac.GetPlayer(i) end)
+        if player and player:Exists() and self:IsZekrom(player) then
+            local key = cid(player)
+            self.lastKnownEnergy = self:GetEnergy(player)
+            self:EnsureFlight(player)
+            self:ConvertChargeOverflow(player)
+
+            -- Item/health setup is deferred until the run is fully initialized;
+            -- adding collectibles inside MC_POST_PLAYER_INIT can crash the game.
+            if self.pendingSetup[key] and ((Game() and Game():GetFrameCount()) or 0) > 10 then
+                self.pendingSetup[key] = nil
+                self:EnsureBlackHearts(player)
+                self:ApplyInitialSize(player)
+                self:EnsureFusionBolt(player)
+                self:QueueBulbRefresh(player)
+                safe(function() player:ClearCostumes() end)
+            end
+            -- Costume graphics: the anm2's own sheet path is not resolved by the
+            -- engine here, so point the loaded costume sprite at the real PNG.
+            local frame = (Game() and Game():GetFrameCount()) or 0
+            if RUNTIME_COSTUME_FIX and not self.costumeFixed[key] and frame > 10 and frame % 15 == 0 then
+                if self:FixCostumeGraphics(player) then
+                    self.costumeFixed[key] = true
+                    self:Log("costume graphics fixed")
+                end
+            end
+            if not self.fusionEnsured[key] and frame > 12 then
+                self.fusionEnsured[key] = true
+                self:EnsureFusionBolt(player)
+            end
+            self:TrackSize(player)
+            local ssNow = safe(function() return player.ShotSpeed end) or 1.0
+            local ssPrev = self.lastShotSpeed[key]
+            if ssPrev and math.abs(ssNow - ssPrev) > 0.001 then
+                safe(function() player:AddCacheFlags(CacheFlag.CACHE_DAMAGE) end)
+                safe(function() player:EvaluateItems() end)
+            end
+            self.lastShotSpeed[key] = ssNow
+            -- Detect a lost half-heart: the vanilla player sprite has no Hurt
+            -- animation, so drive the costume's Hurt frames ourselves.
+            local hp = 0
+            safe(function() hp = hp + (player:GetHearts() or 0) end)
+            safe(function() hp = hp + (player:GetSoulHearts() or 0) end)
+            safe(function() hp = hp + (player:GetBlackHearts() or 0) end)
+            safe(function() hp = hp + (player:GetBoneHearts() or 0) end)
+            local prevHp = self.lastHp[key]
+            if prevHp and hp < prevHp and not safe(function() return player:IsDead() end) then
+                self.hurtStart[key] = frame
+                self.hurtUntil[key] = frame + 8
+            end
+            self.lastHp[key] = hp
+
+            -- Items must never alter the character's appearance.
+            if not self.cosmeticTick[key] or frame - self.cosmeticTick[key] > 30 then
+                self.cosmeticTick[key] = frame
+                safe(function() player:ClearCostumes() end)
+            end
+
+            -- Charging overflow from Battery Pack.
+            local packs = safe(function() return player:GetCollectibleNum(ID_BATTERY_PACK) end) or 0
+            local prev = self.packCount[key]
+            if prev and packs > prev then
+                self:AddEnergy(player, 12 * (packs - prev))
+                self:Log("Battery Pack +" .. tostring(12 * (packs - prev)))
+            end
+            self.packCount[key] = packs
+
+            -- Refresh bulb buffs when charge or energy total changes.
+            local total = self:GetBulbStacks(player)
+            if self.lastTotal[key] ~= total then
+                self.lastTotal[key] = total
+                self:QueueBulbRefresh(player)
+            end
+        end
+    end
+end
+
+-- ============================================================ cosmetics
+-- Items must never change Zekrom's appearance. Cancel vanilla item costumes;
+-- the permanent mod costume (modcostume in players.xml) is not an item and is
+-- left alone.
+function mod:OnPreAddCostume(itemConfig, player)
+    if player and self:IsZekrom(player) and itemConfig then
+        -- Big Mushroom c625 is allowed: its costume is replaced by the custom
+        -- big_isaac_zekrom costume in costumes2.xml.
+        if safe(function() return itemConfig.ID end) == 625 then return nil end
+        local t = safe(function() return itemConfig.Type end)
+        if t == ItemType.ITEM_PASSIVE or t == ItemType.ITEM_TRINKET or t == ItemType.ITEM_ACTIVE then
+            return false
+        end
+    end
+end
+
+-- ============================================================ player init / levels
+function mod:ResetPlayerState(player)
+    local key = cid(player)
+    -- Never reset an existing in-run energy value on respawn/re-init; only a
+    -- genuinely new run starts from startEnergy.
+    if self.energy[key] == nil then
+        self.energy[key] = self.startEnergy or 0
+    end
+    self.initDone[key] = true
+    self.lastTotal[key] = 0
+    self.packCount[key] = safe(function() return player:GetCollectibleNum(ID_BATTERY_PACK) end) or 0
+    self.batteryCount[key] = nil
+    self.pendingSetup[key] = true
+    self.costumeFixed[key] = nil
+    self.cosmeticTick[key] = nil
+    self.attackUntil[key] = nil
+    self.attackStart[key] = nil
+    self.attackLife[key] = nil
+    self.attackDir[key] = nil
+    self.attackAnim[key] = nil
+    self.clawToggle[key] = nil
+    self.lastHp[key] = nil
+    self.hurtStart[key] = nil
+    self.hurtUntil[key] = nil
+    self.sizeApplied[key] = nil
+    self.sizeValue[key] = nil
+    self.sizeMod[key] = nil
+    self.sizeInit[key] = nil
+    self.lastSize[key] = nil
+    self.lastSpriteScale[key] = nil
+    self.rebaseUntil[key] = nil
+    self.statBase[key] = nil
+    self.statApplied[key] = nil
+end
+
+function mod:EnsureDrawSprite(key)
+    if self.drawSprites[key] ~= nil then return self.drawSprites[key] ~= false end
+    local spr = safe(function() return Sprite() end)
+    if not spr then
+        self.drawSprites[key] = nil
+        return false
+    end
+    safe(function() spr:Load(DRAW_ANM2, true) end)
+    local loaded = safe(function() return spr:IsLoaded() end)
+    if loaded then
+        self.drawSprites[key] = spr
+        self:Log("draw sprite loaded: " .. tostring(safe(function() return spr:GetFilename() end)))
+        return true
+    end
+    self.drawSprites[key] = nil
+    self:Log("WARN: failed to load draw sprite " .. DRAW_ANM2)
+    return false
+end
+
+function mod:EnsureDrawSprite(key)
+    if self.drawSprites[key] ~= nil then return self.drawSprites[key] ~= false end
+    local spr = safe(function() return Sprite() end)
+    if not spr then
+        self.drawSprites[key] = nil
+        return false
+    end
+    safe(function() spr:Load(DRAW_ANM2, true) end)
+    if safe(function() return spr:IsLoaded() end) then
+        self.drawSprites[key] = spr
+        self:Log("body sprite loaded: " .. DRAW_ANM2)
+        return true
+    end
+    self.drawSprites[key] = nil
+    self:Log("WARN: failed to load body sprite " .. DRAW_ANM2)
+    return false
+end
+
+function mod:FixCostumeGraphics(player)
+    local descs = safe(function() return player:GetCostumeSpriteDescs() end)
+    if not descs then return false end
+    for i = 1, #descs do
+        local d = descs[i]
+        local spr = safe(function() return d:GetSprite() end)
+        local fn = spr and safe(function() return spr:GetFilename() end)
+        if type(fn) == "string" and fn:lower():find("costume_zekrom", 1, true) then
+            local ok = safe(function()
+                return spr:ReplaceSpritesheet(0, "characters/costumes/character_zekrom_body.png")
+            end)
+            safe(function() spr:LoadGraphics() end)
+            self.costumeSprites[cid(player)] = spr
+            local anim = safe(function() return player:GetSprite():GetAnimation() end)
+            if anim and anim ~= "" then
+                safe(function() spr:Play(anim, true) end)
+            end
+            return ok == true
+        end
+    end
+    return false
+end
+
+function mod:RemoveItemCostumes(player)
+    -- Remove only the starting items' costumes. A blanket loop / ClearCostumes()
+    -- can also drop the character's mod costume, so keep this targeted.
+    safe(function() player:TryRemoveCollectibleCostume(ID_BATTERY, true) end)
+    safe(function() player:TryRemoveTrinketCostume(TRINKET_BULB, true) end)
+end
+
+function mod:OnPlayerInit(player)
+    self:ResolveTypes()
+    if not self:IsZekrom(player) then return end
+    -- Do not touch player inventory/state in MC_POST_PLAYER_INIT: the game is
+    -- still restoring the continued run at this point. Defer to POST_UPDATE.
+    self:Log("player init deferred; type=" .. tostring(player:GetPlayerType())
+        .. " bolt=" .. tostring(boltId) .. " swing=" .. tostring(swingVariant))
+end
+
+function mod:ResetLevelVisualState(player)
+    if not player then return end
+    local key = cid(player)
+    self.tearsDisabled[key] = nil
+    self.techLaserDisabled[key] = nil
+    self.mawCharge[key] = nil
+    self.pendingOneShotCharge[key] = nil
+    self.momKnifeMode[key] = nil
+    self.momKnifeCount[key] = nil
+    self.spiritSwordMode[key] = nil
+    self.trisagionMode[key] = nil
+    self.clawNextFire[key] = nil
+    self.attackUntil[key] = nil
+    self.attackStart[key] = nil
+    self.attackLife[key] = nil
+    self.attackDir[key] = nil
+    self.attackAnim[key] = nil
+    self.currentAnim[key] = nil
+    self.bodyFrame[key] = nil
+    self.deathStart[key] = nil
+    self.drawSprites[key] = nil
+    self.bodySprites[key] = nil
+    self.costumeSprites[key] = nil
+    self.bodyDrawnFrame[key] = nil
+    self.waterRenderFrame = nil
+    self.pendingSetup[key] = true
+end
+
+function mod:OnNewLevel()
+    self.forceLevelReset = true
+    if self.endingGuard == "scene" and not self.pendingNightmareEnding then
+        self.endingGuard = nil
+        self:Log("cleared stale scene ending guard on new level")
+    end
+    self:Log("new level begin")
+    self:ResolveTypes()
+    self.clearGranted = {}
+    self.jacobWaves = {}
+    self.roomChargeStart = {}
+    self.choc = {}
+    self.chocLastDir = {}
+    self.curseEye = {}
+    self.curseEyeQueue = {}
+    self.curseEyeLastDir = {}
+    self.hourglassReset = {}
+    self.trisagionMode = {}
+    self.curseEye = {}
+    self.curseEyeQueue = {}
+    self.curseEyeLastDir = {}
+    self.boltFirstUsed = {}
+    self.boltRoomIdx = {}
+    self.voltThreshold = {}
+    self.boltLadderActive = {}
+    self.activeTotalSeen = {}
+    self.bumChargeGuard = {}
+    self.lastChargeGainFrame = {}
+    local game = Game()
+    if not game then return end
+    for i = 0, game:GetNumPlayers() - 1 do
+        local player = safe(function() return Isaac.GetPlayer(i) end)
+        if player and self:IsZekrom(player) then
+            self:ResetLevelVisualState(player)
+            self:EnsureFlight(player)
+            self:ApplyInitialSize(player)
+            self:EnsureFusionBolt(player)
+            local k = cid(player)
+            local cap = self:GetEnergyCap(player)
+            if (self.energy[k] or 0) > cap then self.energy[k] = cap end
+            if self.energy[k] == nil then self.energy[k] = 0 end
+            self:Log("new level energy=" .. tostring(self:GetEnergy(player))
+                .. " cap=" .. tostring(cap) .. " x=" .. tostring(self:CountBatteryItems(player)))
+        end
+    end
+end
+
+function mod:OnPreGameExit(shouldSave)
+    local value = self.lastKnownEnergy or self.startEnergy or 0
+    local game = Game()
+    if game then
+        for i = 0, game:GetNumPlayers() - 1 do
+            local player = safe(function() return Isaac.GetPlayer(i) end)
+            if player and self:IsZekrom(player) then
+                value = self:GetEnergy(player)
+                break
+            end
+        end
+    end
+    safe(function() self:SaveData(tostring(math.floor(value))) end)
+    self:Log("energy save=" .. tostring(math.floor(value)) .. " shouldSave=" .. tostring(shouldSave))
+end
+
+function mod:OnGameStarted(isContinued)
+    self:Log("game start begin continued=" .. tostring(isContinued))
+    self:ResolveTypes()
+    self.runSerial = self.runSerial + 1
+    self.energy = {}
+    self.tearVolley = {}
+    self.knifeVolley = {}
+    self.knifeDots = {}
+    self.momKnifeMode = {}
+    self.momKnifeCount = {}
+    self.spiritSwordMode = {}
+    self.endingGuard = false
+    self.pendingNightmareEnding = false
+    self.tearsDisabled = {}
+    self.techLaserDisabled = {}
+    self.clawSoundId = nil
+    self.cameraShootHeld = {}
+    self.clawNextFire = {}
+    self.c531Shots = {}
+    self.jacobWaves = {}
+    self.leadPencilCount = {}
+    self.greedEyeCount = {}
+    self.rechargePending = {}
+    self.boltInitialized = {}
+    self.continuedRun = isContinued == true
+    self.voltDamage = {}
+    self.voltThreshold = {}
+    self.clearRoom = nil
+    self.clearWas = false
+    self.clearGranted = {}
+    self.roomChargeStart = {}
+    self.choc = {}
+    self.chocLastDir = {}
+    self.curseEye = {}
+    self.curseEyeQueue = {}
+    self.curseEyeLastDir = {}
+    self.hourglassReset = {}
+    self.trisagionMode = {}
+    self.curseEye = {}
+    self.curseEyeQueue = {}
+    self.curseEyeLastDir = {}
+    self.boltFirstUsed = {}
+    self.boltRoomIdx = {}
+    self.boltLadderActive = {}
+    self.activeTotalSeen = {}
+    self.bumChargeGuard = {}
+    self.lastChargeGainFrame = {}
+    self.greedWave = nil
+    self.initDone = {}
+    self.playerPtr = {}
+    self.pendingSetup = {}
+    self.sizeApplied = {}
+    self.sizeValue = {}
+    self.sizeMod = {}
+    self.sizeInit = {}
+    self.lastSize = {}
+    self.lastSpriteScale = {}
+    self.rebaseUntil = {}
+    self.statBase = {}
+    self.statApplied = {}
+    self.lastShotSpeed = {}
+    self.lastTotal = {}
+    self.batteryCount = {}
+    self.batteryIds = nil
+    self.batteryTrinketIds = nil
+    self.packCount = {}
+    self.killCount = {}
+    self.rings = {}
+    self.swingState = {}
+    self.costumeFixed = {}
+    self.costumeSprites = {}
+    self.bodySprites = {}
+    self.drawSprites = {}
+    self.currentAnim = {}
+    self.bodyFrame = {}
+    self.renderTick = 0
+    self.renderDrawn = {}
+    self.transitionBodyFrame = {}
+    self.bodyDrawnFrame = {}
+    self.lastPostRenderFrame = -100
+    self.waterRenderFrame = nil
+    self.waterReflectFrame = nil
+    self.forceLevelReset = nil
+    self.forceLevelResetAt = nil
+    self.wasDiceRoom = false
+    self.attackUntil = {}
+    self.attackStart = {}
+    self.attackLife = {}
+    self.attackDir = {}
+    self.attackAnim = {}
+    self.clawToggle = {}
+    self.lingeringClaws = {}
+    self.lastHp = {}
+    self.hurtStart = {}
+    self.hurtUntil = {}
+    self.fusionEnsured = {}
+    self.cosmeticTick = {}
+    self.startEnergy = 0
+    self.energyApplied = {}
+    self.lastSavedEnergy = nil
+    self.lastKnownEnergy = 0
+    if isContinued then
+        local raw = safe(function() return self:LoadData() end)
+        local n = tonumber(raw)
+        if not n and type(raw) == "string" then
+            n = tonumber(raw:match("%-?%d+"))
+        end
+        if n and n > 0 then self.startEnergy = math.floor(n) end
+        self:Log("energy load raw=" .. tostring(raw) .. " value=" .. tostring(self.startEnergy))
+    end
+    self.lastSavedEnergy = self.startEnergy
+    self.lastKnownEnergy = self.startEnergy
+    local gameNow = Game()
+    if gameNow then
+        for i = 0, gameNow:GetNumPlayers() - 1 do
+            local p = safe(function() return Isaac.GetPlayer(i) end)
+            if p and self:IsZekrom(p) then
+                local k = cid(p)
+                self.energy[k] = self.startEnergy
+                self.energyApplied[k] = true
+            end
+        end
+    end
+    self:Log("init ok; player=" .. tostring(playerType) .. " bolt=" .. tostring(boltId)
+        .. " swing=" .. tostring(swingVariant) .. " continued=" .. tostring(isContinued))
+end
+
+-- ============================================================ rendering
+function mod:OnPreRender()
+    self.renderTick = (self.renderTick or 0) + 1
+end
+
+function mod:OnPlayerRender(player, offset)
+    if self:EndingGuardActive() then return end
+    if not player or not self:IsZekrom(player) then return end
+    -- Dead bodies are rendered from MC_POST_RENDER; the engine normally stops
+    -- calling MC_POST_PLAYER_RENDER once the player is dead.
+    if safe(function() return player:IsDead() end) then return end
+    local game = Game()
+    if not game then return end
+    local rr = safe(function() return game:GetRoom() end)
+    local rl = safe(function() return game:GetLevel() end)
+    if not rr or not rl then return end
+    local rrType = safe(function() return rr:GetType() end)
+    local rlStage = safe(function() return rl:GetStage() end)
+    if rrType == 0 or (rlStage and rlStage <= 0) then return end
+
+    -- The engine calls this once per water pass. Remember whether this frame
+    -- had a water pass; the body itself is drawn once from MC_POST_RENDER.
+    local rm = 0
+    safe(function() rm = game:GetRoom():GetRenderMode() end)
+    if rm == 3 or rm == 4 or rm == 5 then
+        self.waterRenderFrame = game:GetFrameCount()
+    end
+
+    self:DrawBody(player)
+
+    -- Mirror world: never flip the character sprite, no extra reflection copy.
+    local mirror = self:IsMirrorWorld()
+    if mirror then
+        safe(function() player:GetSprite().FlipX = false end)
+        safe(function() if player.SpriteScale.X < 0 then player.SpriteScale = Vector(-player.SpriteScale.X, player.SpriteScale.Y) end end)
+    end
+end
+
+function mod:DrawBody(player)
+    local game = Game()
+    if not game then return end
+    local key = cid(player)
+    if not self.deathStart then self.deathStart = {} end
+    if not self:EnsureDrawSprite(key) then return end
+    local spr = self.drawSprites[key]
+    local ps = safe(function() return player:GetSprite() end)
+    local panim = ps and safe(function() return ps:GetAnimation() end)
+    local pframe = ps and (safe(function() return ps:GetFrame() end) or 0) or 0
+    if panim == "Appear" then panim = "WakeUp" end
+    local now = 0
+    safe(function() now = game:GetFrameCount() end)
+    local anim, frame = "HeadDown", pframe
+    local dead = safe(function() return player:IsDead() end) == true
+    if dead then
+        self.deathStart[key] = self.deathStart[key] or now
+        local elapsed = now - self.deathStart[key]
+        if elapsed < 54 then
+            anim = "Death"
+            frame = math.min(17, math.max(0, math.floor(elapsed / 3)))
+        else
+            anim, frame = "Dead", 0
+        end
+    elseif panim == "Hurt" or panim == "Death" or panim == "Dead" or panim == "WakeUp" then
+        self.deathStart[key] = nil
+        anim, frame = panim, pframe
+    elseif now <= (self.hurtUntil[key] or -1) then
+        anim = "Hurt"
+        local elapsed = now - (self.hurtStart[key] or now)
+        frame = math.min(1, math.floor(elapsed / 4))
+    elseif now <= (self.attackUntil[key] or -1) then
+        local kind = self.attackAnim[key] or "Shoot"
+        anim = "Head" .. (self.attackDir[key] or "Down") .. kind
+        local frames = (kind == "Charge") and 12 or 15
+        local life = self.attackLife[key] or 12
+        local elapsed = now - (self.attackStart[key] or now)
+        frame = math.min(frames - 1, math.floor(elapsed / life * frames))
+    elseif panim and HAVE_ANIM[panim] then
+        anim, frame = panim, pframe
+    end
+    if not dead then self.deathStart[key] = nil end
+    if self.currentAnim[key] ~= anim then
+        safe(function() spr:Play(anim, true) end)
+        self.currentAnim[key] = anim
+    end
+    safe(function() spr:SetFrame(frame) end)
+    local sc = safe(function() return math.abs(player.SpriteScale.X) end) or 1.15
+    if sc < 0.5 then sc = 0.5 elseif sc > 2.5 then sc = 2.5 end
+    safe(function() spr.Scale = Vector(sc, sc) end)
+    local sp = safe(function() return Isaac.WorldToScreen(player.Position) end)
+    if not sp then return end
+
+    local inWater = self.waterRenderFrame == now
+    if inWater then
+        safe(function() spr.Scale = Vector(sc, -sc) end)
+        safe(function() spr.Color = Color(0.6, 0.8, 1.0, 0.35) end)
+        safe(function() spr:Render(sp, Vector(0, 0), Vector(0, 0)) end)
+        safe(function() spr.Scale = Vector(sc, sc) end)
+        safe(function() spr.Color = Color(1, 1, 1, 1) end)
+    end
+    safe(function() spr:Render(sp, Vector(0, 0), Vector(0, 0)) end)
+end
+
+function mod:OnRenderHUD()
+    if self:EndingGuardActive() then return end
+    local game = Game()
+    if not game then return end
+    local hudRoom = safe(function() return game:GetRoom() end)
+    local hudLevel = safe(function() return game:GetLevel() end)
+    if not hudRoom or not hudLevel then return end
+    local hudType = safe(function() return hudRoom:GetType() end)
+    local hudStage = safe(function() return hudLevel:GetStage() end)
+    if hudType == 0 or (hudStage and hudStage <= 0) then return end
+    local count = math.max(1, safe(function() return game:GetNumPlayers() end) or 1)
+    -- Dead bodies are not rendered by the engine's player-render callback.
+    for i = 0, count - 1 do
+        local p = safe(function() return Isaac.GetPlayer(i) end)
+        if p and self:IsZekrom(p) and safe(function() return p:IsDead() end) then
+            self:DrawBody(p)
+        end
+    end
+    local player = nil
+    for i = 0, count - 1 do
+        local p = safe(function() return Isaac.GetPlayer(i) end)
+        if p and self:IsZekrom(p) then player = p break end
+    end
+    if not player then return end
+
+    if self.hudSprite == nil then
+        local spr = safe(function() return Sprite() end)
+        local ok = spr and safe(function()
+            spr:Load("gfx/ui/energy_icon.anm2", true)
+            return spr:IsLoaded()
+        end)
+        if ok then
+            safe(function() spr:Play("Icon", true) end)
+            self.hudSprite = spr
+        else
+            self.hudSprite = false
+        end
+    end
+
+    local W = safe(function() return Isaac.GetScreenWidth() end) or 1280
+    local H = safe(function() return Isaac.GetScreenHeight() end) or 720
+    local scale = math.max(1.0, W / 1280.0)
+    local x = math.floor(W * 0.130)
+    local y = math.floor(H * 0.230)
+
+    if self.hudSprite then
+        safe(function()
+            self.hudSprite.Scale = Vector(scale, scale)
+            self.hudSprite:Render(Vector(x, y), Vector(0, 0), Vector(0, 0))
+        end)
+    end
+    local value = math.floor(self:GetEnergy(player))
+    safe(function()
+        Isaac.RenderText(tostring(value), x + 20, y - 6, 1.0, 0.9, 0.2, 255)
+    end)
+end
+
+function mod:TrackBombs()
+    if not self.bombBursts then self.bombBursts = {} end
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    if frame % 5 ~= 0 then return end
+    local needed = false
+    local gameNow = Game()
+    if gameNow then
+        for i = 0, gameNow:GetNumPlayers() - 1 do
+            local p = safe(function() return Isaac.GetPlayer(i) end)
+            if p and safe(function() return p:HasCollectible(68) end) then needed = true; break end
+        end
+    end
+    if not needed then return end
+    for _, ent in ipairs(self:GetCachedRoomEntities()) do
+        if ent and ent:Exists() and not ent:IsDead()
+            and ent.Type == EntityType.ENTITY_BOMB then
+            local variant = safe(function() return ent.Variant end)
+            if variant == 7 or variant == 15 then
+                self.bombBursts[GetPtrHash(ent)] = { pos = ent.Position, frame = frame }
+            end
+        end
+    end
+    for k, rec in pairs(self.bombBursts) do
+        if frame - rec.frame > 60 then self.bombBursts[k] = nil end
+    end
+end
+
+function mod:IsBombExplosionLaser(laser)
+    if not laser then return false end
+    if safe(function() return laser.SubType end) == LaserSubType.LASER_SUBTYPE_RING_FOLLOW_PARENT then
+        return true
+    end
+    local spawner = safe(function() return laser.SpawnerEntity end)
+    if not spawner then spawner = safe(function() return laser.Parent end) end
+    local variant = safe(function() return laser.Variant end)
+    if variant == LaserVariant.THICK_RED then return true end
+    if spawner and safe(function() return spawner.Type end) == EntityType.ENTITY_BOMB then
+        local bv = safe(function() return spawner.Variant end)
+        if bv == 7 or bv == 15 then return true end
+    end
+
+    -- Bomb explosion lasers can be spawned with the player as spawner, so
+    -- also recognize them by the bomb entity / its recent position.
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    local lpos = safe(function() return laser.Position end)
+    for _, rec in pairs(self.bombBursts or {}) do
+        if lpos and frame - rec.frame <= 60 and (lpos - rec.pos):Length() <= 120 then
+            return true
+        end
+    end
+    for _, ent in ipairs(self:GetCachedRoomEntities()) do
+        if ent and ent:Exists() and not ent:IsDead()
+            and ent.Type == EntityType.ENTITY_BOMB then
+            local bv = safe(function() return ent.Variant end)
+            if (bv == 7 or bv == 15) and lpos
+                and (lpos - ent.Position):Length() <= 120 then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+function mod:OnPostFireTechLaser(laser)
+    if self:EndingGuardActive() then return end
+    if not laser or self:IsBombExplosionLaser(laser) then return end
+    local spawner = safe(function() return laser.SpawnerEntity end)
+    local player = spawner and safe(function() return spawner:ToPlayer() end)
+    if not player or not self:IsZekrom(player) then return end
+    if safe(function() return player:HasCollectible(68) end) == true
+        and not self:HasClawOverride(player) then
+        -- Hide before the first render, then remove immediately.
+        safe(function() laser.Visible = false end)
+        safe(function() laser.CollisionDamage = 0 end)
+        safe(function() laser:GetSprite().Visible = false end)
+        safe(function() laser:SetColor(Color(0, 0, 0, 0), 0, 99999, true, false) end)
+        safe(function() laser:Remove() end)
+    end
+end
+
+function mod:OnPreLaserCollision(laser, collider)
+    if self:EndingGuardActive() then return nil end
+    if not laser or self:IsBombExplosionLaser(laser) then return nil end
+    local spawner = safe(function() return laser.SpawnerEntity end)
+    local player = spawner and safe(function() return spawner:ToPlayer() end)
+    if not player or not self:IsZekrom(player) then return nil end
+    if safe(function() return player:HasCollectible(68) end) == true
+        and not self:HasClawOverride(player) then
+        -- Cancel Technology's laser before its damage is applied.
+        return true
+    end
+    return nil
+end
+
+function mod:OnLaserInit(laser)
+    if self:EndingGuardActive() then return end
+    if not laser or self:IsBombExplosionLaser(laser) then return end
+    local spawner = safe(function() return laser.SpawnerEntity end)
+    local player = spawner and safe(function() return spawner:ToPlayer() end)
+    if not player or not self:IsZekrom(player) then return end
+
+    -- Technology's regular laser is replaced by the claw attack.
+    if safe(function() return player:HasCollectible(68) end) == true
+        and not self:HasClawOverride(player) then
+        safe(function() laser.Visible = false end)
+        safe(function() laser.CollisionDamage = 0 end)
+        safe(function() laser:GetSprite().Visible = false end)
+        safe(function() laser:SetColor(Color(0, 0, 0, 0), 0, 99999, true, false) end)
+        safe(function() laser:Remove() end)
+        return
+    end
+
+    -- Tractor Beam's aiming laser is cosmetic; claw ignores the tractor pull.
+    if safe(function() return player:HasCollectible(397) end) then
+        local variant = safe(function() return laser.Variant end)
+        if variant == LaserVariant.TRACTOR_BEAM then
+            -- Never delete the beam entity: Tractor Beam recreates it every
+            -- frame, which caused flicker. Keep it alive but invisible.
+            safe(function() laser.Visible = false end)
+            safe(function() laser.CollisionDamage = 0 end)
+            safe(function() laser:SetColor(Color(0, 0, 0, 0), 0, 99999, true, false) end)
+            return
+        end
+    end
+
+    if not safe(function() return player:HasCollectible(ID_BRIMSTONE) end) then return end
+
+    local blue = Color(0.65, 0.35, 1.0, 1.0)
+    safe(function() laser:SetColor(blue, 99999, 1, true) end)
+    safe(function() laser:SetColor(blue, 0, 99999, true, false) end)
+end
+
+function mod:OnLaserUpdate(laser)
+    if self:EndingGuardActive() then return end
+    if not laser or self:IsBombExplosionLaser(laser) then return end
+    local spawner = safe(function() return laser.SpawnerEntity end)
+    local player = spawner and safe(function() return spawner:ToPlayer() end)
+    if not player or not self:IsZekrom(player) then return end
+    if safe(function() return player:HasCollectible(68) end) == true
+        and not self:HasClawOverride(player) then
+        safe(function() laser:Remove() end)
+        return
+    end
+    if not safe(function() return player:HasCollectible(397) end) then return end
+    if safe(function() return laser.Variant end) ~= LaserVariant.TRACTOR_BEAM then return end
+    safe(function() laser.Visible = false end)
+    safe(function() laser.CollisionDamage = 0 end)
+    safe(function() laser:SetColor(Color(0, 0, 0, 0), 0, 99999, true, false) end)
+end
+
+-- ============================================================ registration
+if ModCallbacks.MC_POST_NIGHTMARE_SCENE_SHOW then
+    mod:AddCallback(ModCallbacks.MC_POST_NIGHTMARE_SCENE_SHOW, function(a, b)
+        local argDogma = nil
+        if type(a) == "boolean" then argDogma = a end
+        if type(b) == "boolean" then argDogma = b end
+        local sceneDogma = safe(function() return NightmareScene.IsDogmaNightmare() end)
+        local isDogma = false
+        if type(sceneDogma) == "boolean" then
+            isDogma = sceneDogma
+        elseif argDogma ~= nil then
+            isDogma = argDogma
+        end
+        local stage = safe(function() return Game():GetLevel():GetStage() end) or 0
+        mod:Log("nightmare show arg1=" .. tostring(a) .. " arg2=" .. tostring(b)
+            .. " dogma=" .. tostring(isDogma) .. " stage=" .. tostring(stage))
+        -- Dogma/Beast only exist on stage 13; ignore all other scenes.
+        if stage ~= 13 then
+            mod:Log("nightmare show ignored: not stage13")
+        elseif (isDogma == true or mod.pendingNightmareEnding) and not mod:EndingGuardActive() then
+            mod.pendingNightmareEnding = nil
+            mod.endingGuard = "scene"
+            mod:Log("nightmare cutscene start: guard on")
+        end
+    end)
+end
+if ModCallbacks.MC_POST_GAME_END then
+    mod:AddCallback(ModCallbacks.MC_POST_GAME_END, function(_, isGameOver)
+        if not isGameOver then
+            mod.endingGuard = "ending"
+            mod:Log("game ending: guard on")
+        end
+    end)
+end
+mod:AddCallback(ModCallbacks.MC_POST_GAME_STARTED, function(_, continued) mod:OnGameStarted(continued) end)
+mod:AddCallback(ModCallbacks.MC_PRE_GAME_EXIT, function(_, shouldSave) mod:OnPreGameExit(shouldSave) end)
+mod:AddCallback(ModCallbacks.MC_POST_PLAYER_INIT, function(_, player) mod:OnPlayerInit(player) end)
+if ModCallbacks.MC_POST_ADD_COLLECTIBLE then
+    mod:AddCallback(ModCallbacks.MC_POST_ADD_COLLECTIBLE, function(_, player, itemId)
+        mod.batteryCount = {}
+        if player and mod:IsZekrom(player)
+            and (itemId == 490 or itemId == 585) then
+            mod.pendingOneShotCharge[cid(player)] = true
+        end
+    end)
+end
+if ModCallbacks.MC_POST_ADD_TRINKET then
+    mod:AddCallback(ModCallbacks.MC_POST_ADD_TRINKET, function() mod.batteryCount = {} end)
+end
+mod:AddCallback(ModCallbacks.MC_PRE_PLAYER_UPDATE, function(_, player) mod:OnPrePlayerUpdate(player) end)
+mod:AddCallback(ModCallbacks.MC_POST_NEW_LEVEL, function() mod:OnNewLevel() end)
+mod:AddCallback(ModCallbacks.MC_PRE_ROOM_TRIGGER_CLEAR, function() mod:OnPreRoomTriggerClear() end)
+mod:AddCallback(ModCallbacks.MC_POST_ROOM_TRIGGER_CLEAR, function() mod:OnPostRoomTriggerClear() end)
+mod:AddCallback(ModCallbacks.MC_EVALUATE_CACHE, function(_, player, flag) mod:OnEvaluateCache(player, flag) end)
+mod:AddCallback(ModCallbacks.MC_POST_FIRE_TEAR, function(_, tear) mod:OnFireTear(tear) end)
+mod:AddCallback(ModCallbacks.MC_POST_FIRE_KNIFE, function(_, knife) mod:OnFireKnife(knife) end)
+mod:AddCallback(ModCallbacks.MC_POST_KNIFE_INIT, function(_, knife) mod:OnKnifeInitOrUpdate(knife) end)
+mod:AddCallback(ModCallbacks.MC_POST_KNIFE_UPDATE, function(_, knife) mod:OnKnifeInitOrUpdate(knife) end)
+mod:AddCallback(ModCallbacks.MC_POST_EFFECT_UPDATE, function(_, eff) mod:OnEffectUpdate(eff) end)
+mod:AddCallback(ModCallbacks.MC_USE_ITEM, function(_, itemId, rng, player, flags, slot, data) mod:OnUseItem(itemId, rng, player, flags, slot, data) end)
+if ModCallbacks.MC_USE_CARD then
+    mod:AddCallback(ModCallbacks.MC_USE_CARD, function(_, card, player) mod:OnUseCard(card, player) end)
+end
+mod:AddCallback(ModCallbacks.MC_POST_USE_ITEM, function(_, itemId, rng, player, flags, slot, data, discharge, remove) mod:OnPostUseItem(itemId, rng, player, flags, slot, data, discharge, remove) end)
+mod:AddCallback(ModCallbacks.MC_PRE_PICKUP_COLLISION, function(_, pickup, collider, low) return mod:OnPrePickupCollision(pickup, collider, low) end)
+mod:AddCallback(ModCallbacks.MC_POST_ENTITY_KILL, function(_, ent) mod:OnEntityKill(ent) end)
+mod:AddCallback(ModCallbacks.MC_ENTITY_TAKE_DMG, function(_, ent, amount, flags, source, countdown) return mod:OnEntityTakeDmg(ent, amount, flags, source, countdown) end)
+mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function() mod:OnPostUpdate() end)
+mod:AddCallback(ModCallbacks.MC_POST_RENDER, function() mod:OnRenderHUD() end)
+mod:AddCallback(ModCallbacks.MC_POST_PLAYER_RENDER, function(_, player, offset) mod:OnPlayerRender(player, offset) end)
+if ModCallbacks.MC_POST_FIRE_TECH_LASER then
+    mod:AddCallback(ModCallbacks.MC_POST_FIRE_TECH_LASER,
+        function(_, laser) mod:OnPostFireTechLaser(laser) end)
+end
+if ModCallbacks.MC_PRE_LASER_COLLISION then
+    mod:AddCallback(ModCallbacks.MC_PRE_LASER_COLLISION,
+        function(_, laser, collider, low) return mod:OnPreLaserCollision(laser, collider) end)
+end
+mod:AddCallback(ModCallbacks.MC_POST_LASER_INIT, function(_, laser) mod:OnLaserInit(laser) end)
+mod:AddCallback(ModCallbacks.MC_POST_LASER_UPDATE, function(_, laser) mod:OnLaserUpdate(laser) end)
+if ModCallbacks.MC_PRE_PLAYER_ADD_COSTUME then
+    mod:AddCallback(ModCallbacks.MC_PRE_PLAYER_ADD_COSTUME,
+        function(_, itemConfig, player, stateOnly) return mod:OnPreAddCostume(itemConfig, player, stateOnly) end)
+end
+
+mod:ResolveTypes()
+mod:Log("init ok; player=" .. tostring(playerType) .. " bolt=" .. tostring(boltId)
+    .. " swing=" .. tostring(swingVariant))

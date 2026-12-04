@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<costumes anm2root="gfx/characters/">
+    <costume
+        id="1"
+        name="zekrom"
+        anm2path="costume_zekrom.anm2"
+        type="none"
+        priority="999" />
+    <costume
+        id="625"
+        name="big_isaac_zekrom"
+        anm2path="big_isaac_zekrom.anm2"
+        type="active"
+        priority="1000"
+        isFlying="true"
+        hasSkinAlt="true" />
+</costumes>

@@ -1,0 +1,5 @@
+<sounds root="sfx/">
+	<sound name="zekrom decapattack">
+		<sample weight="1" path="zekrom_decapattack.wav" />
+	</sound>
+</sounds>
