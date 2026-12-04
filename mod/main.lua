@@ -49,6 +49,17 @@ local ID_TRISAGION   = 533
 local ID_EYE_TUMOR   = 558
 local ID_CURSE_EYE   = 316
 local TRINKET_FOUND_SOUL = 180
+local ID_MONSTROS_LUNG = 229
+local ID_SOY_MILK     = 330
+local ID_ALMOND_MILK  = 561
+-- On-hit proc tears are spawned by the claw itself. They must survive the
+-- native-tear suppression in OnFireTear, otherwise they are removed on the
+-- very frame they exist. Keyed by raw variant so load order cannot matter.
+local ONHIT_TEAR_VARIANTS = {
+    [48] = true, -- TearVariant.SPORE (Mucormycosis)
+    [19] = true, -- TearVariant.EXPLOSIVO
+    [26] = true, -- TearVariant.BOOGER (Sinus Infection)
+}
 -- Tear-replacement items that suppress Ipecac's raw +40 / x0.33 stats.
 local IPECAC_STAT_OVERRIDES = {
     [52] = true,  -- Dr. Fetus
@@ -174,6 +185,7 @@ mod.endingGuard = false
 mod.pendingNightmareEnding = false
 mod.tearsDisabled = {}
 mod.techLaserDisabled = {}
+mod.lungDisabled  = {}
 mod.clawSoundId = nil
 mod.cameraShootHeld = {}
 mod.trisagionMode = {}
@@ -339,6 +351,31 @@ function mod:HasClawOverride(player)
         if safe(function() return player:HasCollectible(id) end) then return true end
     end
     return false
+end
+
+-- Soy Milk / Almond Milk cancel the charged attack modes. Callers of
+-- UpdateChocolateMilk / UpdateCurseEye return false for these players so the
+-- per-frame dispatch falls through to the fire-rate driven UpdateNormalClaw.
+function mod:HasMilkFire(player)
+    if not player then return false end
+    return safe(function() return player:HasCollectible(ID_SOY_MILK) end) == true
+        or safe(function() return player:HasCollectible(ID_ALMOND_MILK) end) == true
+end
+
+-- Monstro's Lung (c229) is covered by the claw: its charged burst is replaced
+-- by the claw attack, so its x4.3 tear-delay penalty (fire rate x10/43) has to
+-- be undone. Modes that replace the claw with a native weapon, and Spirit
+-- Sword, keep vanilla Lung behaviour instead.
+function mod:IsLungCoveredByClaw(player)
+    if not player then return false end
+    if safe(function() return player:HasCollectible(ID_MONSTROS_LUNG) end) ~= true then
+        return false
+    end
+    if self:HasClawOverride(player) then return false end
+    if safe(function() return player:HasCollectible(ID_SPIRIT_SWORD) end) == true then
+        return false
+    end
+    return true
 end
 
 function mod:IsTimedActive(player, slot)
@@ -877,6 +914,12 @@ function mod:OnEvaluateCache(player, flag)
                 base = base * 0.33
             end
         end
+        -- Monstro's Lung multiplies tear delay by 4.3 (fire rate x10/43). The
+        -- claw replaces its burst, so undo that penalty once and store the
+        -- corrected base, exactly like the Ipecac correction above.
+        if self:IsLungCoveredByClaw(player) and base ~= storedBase then
+            base = base * (10.0 / 43.0)
+        end
         baseSet.firedelay = base
         -- Energy adds a flat fire-rate PANEL correction (+0.14 per point),
         -- instead of subtracting from MaxFireDelay and letting the game's
@@ -1167,6 +1210,15 @@ function mod:RollClawProcs(player)
     if has(305) then -- Scorpio: guaranteed poison
         procs[305] = true
     end
+    if has(553) then -- Mucormycosis: 25% sticky spore tear on hit
+        procs[553] = roll(0.25)
+    end
+    if has(401) then -- Explosivo: 25% sticky explosive tear on hit
+        procs[401] = roll(0.25)
+    end
+    if has(459) then -- Sinus Infection: 20% sticky booger tear on hit
+        procs[459] = roll(0.20)
+    end
     if safe(function() return player:HasPlayerForm(PlayerForm.PLAYERFORM_GUPPY) end) then
         procs.guppy = true
     end
@@ -1322,6 +1374,28 @@ function mod:SpawnEuthanasiaRing(player, pos)
     end
 end
 
+-- Sticky on-hit tears for Mucormycosis / Explosivo / Sinus Infection. Spawned
+-- a few pixels short of the target and pushed into it, so the sticky flag
+-- catches on the first collision instead of the tear drifting off.
+function mod:SpawnOnHitTear(player, ent, variant, damage, tearFlag)
+    if not player or not ent or not variant then return end
+    local target = safe(function() return ent.Position end)
+    if not target then return end
+    local off = target - player.Position
+    local dir = off:Length() > 0.01 and off:Normalized() or Vector(0, -1)
+    local spawned = safe(function()
+        return Isaac.Spawn(EntityType.ENTITY_TEAR, variant, 0,
+            target - dir * 8, dir * 8, player)
+    end)
+    local tear = spawned and safe(function() return spawned:ToTear() end)
+    if not tear then return end
+    safe(function() tear.CollisionDamage = damage or 0 end)
+    safe(function() tear.TearFlags = player.TearFlags end)
+    if tearFlag then
+        safe(function() tear:AddTearFlags(tearFlag) end)
+    end
+end
+
 function mod:ApplyClawProcs(player, ent, procs, spawned, dmg, skipDirectDamage)
     if not ent or not procs then return end
     local pos = ent.Position
@@ -1366,6 +1440,16 @@ function mod:ApplyClawProcs(player, ent, procs, spawned, dmg, skipDirectDamage)
     if procs[461] then spawnFamiliar(FamiliarVariant.BLUE_SPIDER) end -- Parasitoid
     if procs[217] then spawnFamiliar(FamiliarVariant.BLUE_SPIDER) end -- Mom's Wig
     if procs.guppy then spawnFamiliar(FamiliarVariant.BLUE_FLY) end -- Guppy
+    if procs[553] then -- Mucormycosis
+        self:SpawnOnHitTear(player, ent, 48, 0, TearFlags.TEAR_SPORE)
+    end
+    if procs[401] then -- Explosivo
+        self:SpawnOnHitTear(player, ent, 19, (player.Damage or 3.5) * 1.0,
+            TearFlags.TEAR_STICKY)
+    end
+    if procs[459] then -- Sinus Infection
+        self:SpawnOnHitTear(player, ent, 26, 0, TearFlags.TEAR_BOOGER)
+    end
 end
 
 function mod:ApplyClawProcAggregate(player, ent, agg, spawned)
@@ -1391,6 +1475,18 @@ function mod:ApplyClawProcAggregate(player, ent, agg, spawned)
     if agg[461] then spawnFamiliar(FamiliarVariant.BLUE_SPIDER) end
     if agg[217] then spawnFamiliar(FamiliarVariant.BLUE_SPIDER) end
     if agg.guppy then spawnFamiliar(FamiliarVariant.BLUE_FLY) end
+    -- One tear per hit target, not one per claw that procced: the on-hit items
+    -- are per-enemy effects even when a volley has several claws.
+    if agg[553] then -- Mucormycosis
+        self:SpawnOnHitTear(player, ent, 48, 0, TearFlags.TEAR_SPORE)
+    end
+    if agg[401] then -- Explosivo
+        self:SpawnOnHitTear(player, ent, 19, (player.Damage or 3.5) * 1.0,
+            TearFlags.TEAR_STICKY)
+    end
+    if agg[459] then -- Sinus Infection
+        self:SpawnOnHitTear(player, ent, 26, 0, TearFlags.TEAR_BOOGER)
+    end
 end
 
 function mod:GetCachedRoomEntities()
@@ -1822,6 +1918,20 @@ function mod:OnPrePlayerUpdate(player)
         end
     end
 
+    -- Monstro's Lung is covered by the claw, so the game's own charge-up is
+    -- switched off and the claw is the only attack. Restored as soon as the
+    -- claw stops covering Lung (native override, Spirit Sword, or item lost).
+    local lungWeapon = WeaponType and WeaponType.WEAPON_MONSTROS_LUNGS
+    if lungWeapon then
+        if self:IsLungCoveredByClaw(player) then
+            safe(function() player:EnableWeaponType(lungWeapon, false) end)
+            self.lungDisabled[key] = true
+        elseif self.lungDisabled[key] then
+            self.lungDisabled[key] = nil
+            safe(function() player:EnableWeaponType(lungWeapon, true) end)
+        end
+    end
+
     local n = safe(function() player:GetCollectibleNum(114) end) or 0
     if n <= 0 then return end
     -- Inject before the vanilla weapon update so the held knife never renders.
@@ -2008,6 +2118,8 @@ function mod:OnFireTear(tear)
         end
     end
     if not self:IsZekrom(player) then return end
+    -- On-hit proc tears are the claw's own projectiles; never suppress them.
+    if ONHIT_TEAR_VARIANTS[safe(function() return tear.Variant end)] then return end
     -- With native attack overrides, let the game's own projectiles through.
     if self:HasClawOverride(player) then return end
     -- Native tears are only visual; the claw attack itself is driven by
@@ -2884,6 +2996,12 @@ function mod:UpdateCurseEye(player)
         self.curseEyeQueue[key] = nil
         return false
     end
+    if self:HasMilkFire(player) then
+        local key = cid(player)
+        self.curseEye[key] = nil
+        self.curseEyeQueue[key] = nil
+        return false
+    end
 
     if not self.curseEyeLastDir then self.curseEyeLastDir = {} end
     local key = cid(player)
@@ -2995,6 +3113,10 @@ end
 function mod:UpdateChocolateMilk(player)
     if not self.chocLastDir then self.chocLastDir = {} end
     if self:HasClawOverride(player) then
+        self.choc[cid(player)] = nil
+        return false
+    end
+    if self:HasMilkFire(player) then
         self.choc[cid(player)] = nil
         return false
     end
@@ -3922,6 +4044,15 @@ function mod:ResetLevelVisualState(player)
     local key = cid(player)
     self.tearsDisabled[key] = nil
     self.techLaserDisabled[key] = nil
+    -- Restore Lung's native weapon before dropping the bookkeeping: clearing the
+    -- flag alone would leave the weapon type disabled for the rest of the run.
+    if self.lungDisabled[key] then
+        local lungWeapon = WeaponType and WeaponType.WEAPON_MONSTROS_LUNGS
+        if lungWeapon then
+            safe(function() player:EnableWeaponType(lungWeapon, true) end)
+        end
+        self.lungDisabled[key] = nil
+    end
     self.mawCharge[key] = nil
     self.pendingOneShotCharge[key] = nil
     self.momKnifeMode[key] = nil
@@ -4023,6 +4154,7 @@ function mod:OnGameStarted(isContinued)
     self.pendingNightmareEnding = false
     self.tearsDisabled = {}
     self.techLaserDisabled = {}
+    self.lungDisabled = {}
     self.clawSoundId = nil
     self.cameraShootHeld = {}
     self.clawNextFire = {}
@@ -4444,6 +4576,335 @@ function mod:OnLaserUpdate(laser)
     safe(function() laser:SetColor(Color(0, 0, 0, 0), 0, 99999, true, false) end)
 end
 
+-- ============================================================ PERF instrumentation (perf agent)
+-- 测量构建专用。PERF_ENABLED=false（发布默认）时不注册任何回调、不包裹任何方法，
+-- 对玩法零影响；true 时只做计时与计数，不改变任何判定、伤害或生成逻辑。
+-- 计时源：REPENTOGON Isaac.GetNanoTime()（纳秒）。输出 [PERF] 行到 log.txt。
+-- 解析：python tools\perf_report.py；协议：PERF_MEASURE_PROTOCOL.md。
+local PERF_ENABLED = true
+
+local PERF = { armed = true, dead = false }
+do
+    local gnt = Isaac.GetNanoTime
+    if (not PERF_ENABLED) or type(gnt) ~= "function" then
+        PERF.dead = true
+        if PERF_ENABLED then
+            safe(function() Isaac.DebugString("[PERF] disabled: Isaac.GetNanoTime unavailable") end)
+        end
+    end
+    if PERF_ENABLED and not PERF.dead then
+        local RING = 600          -- frame samples kept for percentiles (10 s @60fps)
+        local FLUSH_EVERY = 300   -- emit one summary line every 5 s @60fps
+        local TOPN = 10
+        local updRing, rndRing = {}, {}
+        local updN, updI, rndN, rndI = 0, 0, 0, 0
+        local buckets, stack = {}, {}
+        local depth, frames = 0, 0
+        local lastUpd, lastRnd = nil, nil
+        local gcPrev, allocSum, allocSpikes = nil, 0, 0
+        local startedNs = gnt()
+        local orphans = 0         -- end probes that fired without a matching start
+        -- collectgarbage may be absent in a restricted sandbox: fall back to
+        -- "no GC metrics" rather than erroring inside the flush.
+        local gcProbe = type(collectgarbage) == "function" and collectgarbage or nil
+
+        local f9 = Keyboard and Keyboard.KEY_F9
+        local f7 = Keyboard and Keyboard.KEY_F7
+        local canToggle = (type(f9) == "number") and (type(Input.IsButtonTriggered) == "function")
+        local canTag = (type(f7) == "number") and (type(Input.IsButtonTriggered) == "function")
+        -- Scene tags: F7 cycles through these and immediately closes the current
+        -- segment, so data from normal (unscripted) play still lands in buckets.
+        local TAGS = { "idle", "combat", "crowd", "antigrav", "crosshair", "c531",
+            "knife", "boss", "hunt" }
+        local tagIdx = 1
+        local curTag = TAGS[1]
+
+        local function bucketFor(name)
+            local b = buckets[name]
+            if not b then
+                b = { total = 0, selfNs = 0, calls = 0, maxNs = 0 }
+                buckets[name] = b
+            end
+            return b
+        end
+
+        -- Stack based pairing so nested scopes report self time instead of
+        -- double counting. Frames are reused to keep the probe allocation free.
+        local function enter(name)
+            depth = depth + 1
+            local fr = stack[depth]
+            if not fr then
+                fr = { name = false, t0 = 0, child = 0 }
+                stack[depth] = fr
+            end
+            fr.child = 0
+            if not PERF.armed then
+                fr.name = false
+                fr.t0 = 0
+                return
+            end
+            fr.name = name
+            fr.t0 = gnt()
+        end
+
+        local function leave()
+            if depth == 0 then return end
+            local fr = stack[depth]
+            depth = depth - 1
+            if fr.name == false then return end
+            local dur = gnt() - fr.t0
+            if dur < 0 then dur = 0 end
+            local b = bucketFor(fr.name)
+            b.total = b.total + dur
+            local selfDur = dur - fr.child
+            if selfDur < 0 then selfDur = 0 end
+            b.selfNs = b.selfNs + selfDur
+            b.calls = b.calls + 1
+            if dur > b.maxNs then b.maxNs = dur end
+            if depth > 0 then
+                local parent = stack[depth]
+                parent.child = parent.child + dur
+            end
+        end
+
+        local function endPair()
+            if depth == 0 then
+                orphans = orphans + 1
+                return
+            end
+            leave()
+        end
+
+        local function pushUpd(v)
+            updI = updI + 1
+            if updI > RING then updI = 1 end
+            updRing[updI] = v
+            if updN < RING then updN = updN + 1 end
+        end
+
+        local function pushRnd(v)
+            rndI = rndI + 1
+            if rndI > RING then rndI = 1 end
+            rndRing[rndI] = v
+            if rndN < RING then rndN = rndN + 1 end
+        end
+
+        local function statsOf(ring, n)
+            if n <= 0 then return nil end
+            local tmp = {}
+            for i = 1, n do tmp[i] = ring[i] end
+            table.sort(tmp)
+            local sum = 0
+            for i = 1, n do sum = sum + tmp[i] end
+            local function pick(p)
+                local idx = math.floor((n - 1) * p + 0.5) + 1
+                if idx < 1 then idx = 1 elseif idx > n then idx = n end
+                return tmp[idx]
+            end
+            return sum / n, pick(0.5), pick(0.99), tmp[n]
+        end
+
+        local function flush()
+            if frames <= 0 then return end
+            local parts = {}
+            local ua, u50, u99, umax = statsOf(updRing, updN)
+            local ra, _, rp99, rmax = statsOf(rndRing, rndN)
+            parts[#parts + 1] = string.format("[PERF] flush tag=%s f=%d t=%.1f upd_n=%d",
+                curTag, frames, (gnt() - startedNs) / 1e9, updN)
+            if ua then
+                parts[#parts + 1] = string.format(
+                    "upd_avg=%.3f upd_p50=%.3f upd_p99=%.3f upd_max=%.3f",
+                    ua / 1e6, u50 / 1e6, u99 / 1e6, umax / 1e6)
+            end
+            if ra then
+                parts[#parts + 1] = string.format("rnd_avg=%.3f rnd_p99=%.3f rnd_max=%.3f",
+                    ra / 1e6, rp99 / 1e6, rmax / 1e6)
+            end
+            local modB = buckets.postupdate
+            if modB then
+                parts[#parts + 1] = string.format("mod_avg=%.3f mod_max=%.3f",
+                    modB.total / frames / 1e6, modB.maxNs / 1e6)
+            end
+            local gcNow = -1
+            if gcProbe then gcNow = gcProbe("count") end
+            parts[#parts + 1] = string.format("gc=%.1f alloc=%.2f spike=%d",
+                gcNow, allocSum / frames, allocSpikes)
+            local ents = safe(function() return #Isaac.GetRoomEntities() end) or -1
+            local stage = safe(function() return Game():GetLevel():GetStage() end) or -1
+            local rtype = safe(function() return Game():GetRoom():GetType() end) or -1
+            parts[#parts + 1] = string.format("ents=%d stage=%d rtype=%d orphan=%d",
+                ents, stage, rtype, orphans)
+            local list = {}
+            for name, b in pairs(buckets) do
+                if name ~= "postupdate" and b.calls > 0 then
+                    list[#list + 1] = { name = name, b = b }
+                end
+            end
+            table.sort(list, function(x, y) return x.b.total > y.b.total end)
+            local shown = math.min(#list, TOPN)
+            for i = 1, shown do
+                local it = list[i]
+                parts[#parts + 1] = string.format("| %s tot=%.3f self=%.3f n=%.2f max=%.3f", it.name,
+                    it.b.total / frames / 1e6, it.b.selfNs / frames / 1e6,
+                    it.b.calls / frames, it.b.maxNs / 1e6)
+            end
+            Isaac.DebugString(table.concat(parts, " "))
+            buckets = {}
+            frames = 0
+            updN, updI, rndN, rndI = 0, 0, 0, 0
+            allocSum, allocSpikes = 0, 0
+            gcPrev = nil
+            if gcProbe then gcPrev = gcProbe("count") end
+        end
+
+        local function setArmed(on)
+            PERF.armed = on
+            buckets = {}
+            frames = 0
+            updN, updI, rndN, rndI = 0, 0, 0, 0
+            allocSum, allocSpikes = 0, 0
+            lastUpd, lastRnd = nil, nil
+            gcPrev = nil
+            if gcProbe then gcPrev = gcProbe("count") end
+            safe(function()
+                Isaac.DebugString(string.format("[PERF] arm=%d tag=%s t=%.1f",
+                    on and 1 or 0, curTag, (gnt() - startedNs) / 1e9))
+            end)
+        end
+
+
+        -- 埋点自身出任何 Lua 错误都必须立刻闭嘴，不能影响游戏：一次错误即永久停用。
+        local function reportError(where)
+            if PERF.dead then return end
+            PERF.dead = true
+            depth = 0
+            safe(function()
+                Isaac.DebugString("[PERF] profiler error in " .. tostring(where)
+                    .. "; instrumentation disabled")
+            end)
+        end
+
+        -- F7：先结算当前段（保证切换前那段数据不丢），再切下一个场景标签。
+        local function nextTag()
+            if PERF.armed and frames > 0 then
+                local ok = pcall(flush)
+                if not ok then reportError("flush-tag") end
+            end
+            tagIdx = tagIdx % #TAGS + 1
+            curTag = TAGS[tagIdx]
+            safe(function()
+                Isaac.DebugString(string.format("[PERF] tag=%s t=%.1f",
+                    curTag, (gnt() - startedNs) / 1e9))
+            end)
+        end
+
+        local function onUpdateStart()
+            if PERF.dead then return end
+            -- 每帧都要查：IsButtonTriggered 只在按下那一帧为真，隔帧轮询会漏按。
+            if canToggle then
+                if canTag and Input.IsButtonTriggered(f7, 0) then
+                    nextTag()
+                end
+                if Input.IsButtonTriggered(f9, 0) then
+                    setArmed(not PERF.armed)
+                end
+            end
+            if not PERF.armed then return end
+            if depth ~= 0 then depth = 0 end -- self-heal a leaked scope
+            local t = gnt()
+            if lastUpd then
+                local d = t - lastUpd
+                if d > 0 and d < 200000000 then pushUpd(d) end
+            end
+            lastUpd = t
+            if gcProbe then
+                local kb = gcProbe("count")
+                if gcPrev then
+                    local dd = kb - gcPrev
+                    allocSum = allocSum + dd
+                    if dd > 64 then allocSpikes = allocSpikes + 1 end
+                end
+                gcPrev = kb
+            end
+            frames = frames + 1
+            enter("postupdate")
+        end
+
+        local function onUpdateEnd()
+            if PERF.dead or depth == 0 then return end
+            leave()
+            if PERF.armed and frames > 0 and (frames % FLUSH_EVERY) == 0 then
+                local ok = pcall(flush)
+                if not ok then reportError("flush") end
+            end
+        end
+
+        local function onRenderStart()
+            if PERF.dead or not PERF.armed then return end
+            local t = gnt()
+            if lastRnd then
+                local d = t - lastRnd
+                if d > 0 and d < 200000000 then pushRnd(d) end
+            end
+            lastRnd = t
+            enter("postrender")
+        end
+
+        PERF.startPostUpdate = onUpdateStart
+        PERF.endPostUpdate = onUpdateEnd
+        PERF.startPostRender = onRenderStart
+        PERF.startPlayerRender = function() if not PERF.dead then enter("playrender") end end
+        PERF.startTakeDmg = function() if not PERF.dead then enter("takedmg") end end
+        PERF.startKill = function() if not PERF.dead then enter("kill") end end
+        PERF.startEval = function() if not PERF.dead then enter("evalcache") end end
+        -- An end probe without a matching start means the registration-order
+        -- assumption broke; count it instead of silently mis-attributing time.
+        PERF.endPostRender = function() endPair() end
+        PERF.endPlayerRender = function() endPair() end
+        PERF.endTakeDmg = function() endPair() end
+        PERF.endKill = function() endPair() end
+        PERF.endEval = function() endPair() end
+
+        -- Wrap hot methods so the per-frame summary attributes time to a
+        -- function instead of the whole MC_POST_UPDATE blob. Wrappers only
+        -- measure; arguments and return values pass through untouched.
+        local wrapped = {
+            "UpdateRoomClear", "UpdateFamiliarClaws", "UpdateLingeringClaws",
+            "UpdateJacobWaves", "TrackBombs", "UpdateMawCharge", "UpdateMomKnifeState",
+            "UpdateBoltRoom", "UpdateCurseEye", "UpdateChocolateMilk", "UpdateNormalClaw",
+            "UpdateMomKnifeClaw", "UpdateKnifeVolleys", "UpdateKnifeDots", "MeleeHitVolley",
+            "MeleeHit", "DestroyHostileTears", "ApplyClawProcAggregate",
+            "CheckBatteryBumPayout", "ConvertChargeOverflow", "EnsureFlight", "DrawBody",
+        }
+        for i = 1, #wrapped do
+            local name = wrapped[i]
+            local fn = mod[name]
+            if type(fn) == "function" then
+                mod[name] = function(selfObj, ...)
+                    enter(name)
+                    local a, b, c, d, e, f = fn(selfObj, ...)
+                    leave()
+                    return a, b, c, d, e, f
+                end
+            end
+        end
+
+        -- Start probes must be registered before this mod's own callbacks; the
+        -- matching end probes are registered at the very end of the file.
+        mod:AddCallback(ModCallbacks.MC_POST_UPDATE, PERF.startPostUpdate)
+        mod:AddCallback(ModCallbacks.MC_POST_RENDER, PERF.startPostRender)
+        mod:AddCallback(ModCallbacks.MC_POST_PLAYER_RENDER, PERF.startPlayerRender)
+        mod:AddCallback(ModCallbacks.MC_ENTITY_TAKE_DMG, PERF.startTakeDmg)
+        mod:AddCallback(ModCallbacks.MC_POST_ENTITY_KILL, PERF.startKill)
+        mod:AddCallback(ModCallbacks.MC_EVALUATE_CACHE, PERF.startEval)
+
+        -- 启动握手行：进游戏后 log.txt 里应能看到这一行，用来确认埋点已生效。
+        safe(function()
+            Isaac.DebugString("[PERF] boot keys=F7tag F9arm tags=" .. table.concat(TAGS, ","))
+        end)
+    end
+end
+
 -- ============================================================ registration
 if ModCallbacks.MC_POST_NIGHTMARE_SCENE_SHOW then
     mod:AddCallback(ModCallbacks.MC_POST_NIGHTMARE_SCENE_SHOW, function(a, b)
@@ -4481,14 +4942,20 @@ end
 mod:AddCallback(ModCallbacks.MC_POST_GAME_STARTED, function(_, continued) mod:OnGameStarted(continued) end)
 mod:AddCallback(ModCallbacks.MC_PRE_GAME_EXIT, function(_, shouldSave) mod:OnPreGameExit(shouldSave) end)
 mod:AddCallback(ModCallbacks.MC_POST_PLAYER_INIT, function(_, player) mod:OnPlayerInit(player) end)
+-- REPENTOGON passes (CollectibleType Type, int Charge, boolean FirstTime,
+-- int Slot, int VarData, EntityPlayer Player): the player is the LAST
+-- argument here, unlike MC_PRE_ADD_TRINKET and most other callbacks. Binding
+-- it first would hand IsZekrom() a raw collectible id and throw on every
+-- pickup, which is exactly how c490/c585 silently stopped charging.
 if ModCallbacks.MC_POST_ADD_COLLECTIBLE then
-    mod:AddCallback(ModCallbacks.MC_POST_ADD_COLLECTIBLE, function(_, player, itemId)
-        mod.batteryCount = {}
-        if player and mod:IsZekrom(player)
-            and (itemId == 490 or itemId == 585) then
-            mod.pendingOneShotCharge[cid(player)] = true
-        end
-    end)
+    mod:AddCallback(ModCallbacks.MC_POST_ADD_COLLECTIBLE,
+        function(_, itemId, _charge, _firstTime, _slot, _varData, player)
+            mod.batteryCount = {}
+            if player and mod:IsZekrom(player)
+                and (itemId == 490 or itemId == 585) then
+                mod.pendingOneShotCharge[cid(player)] = true
+            end
+        end)
 end
 if ModCallbacks.MC_POST_ADD_TRINKET then
     mod:AddCallback(ModCallbacks.MC_POST_ADD_TRINKET, function() mod.batteryCount = {} end)
@@ -4532,3 +4999,15 @@ end
 mod:ResolveTypes()
 mod:Log("init ok; player=" .. tostring(playerType) .. " bolt=" .. tostring(boltId)
     .. " swing=" .. tostring(swingVariant))
+
+-- ---------- PERF end probes (perf agent)
+-- 必须注册在本 mod 所有同类回调之后：Isaac 按注册顺序触发同一 mod 的回调，
+-- 因此 [start probe ... 本 mod 业务回调 ... end probe] 之间的区间只圈住本 mod。
+if PERF_ENABLED and not PERF.dead then
+    mod:AddCallback(ModCallbacks.MC_POST_UPDATE, PERF.endPostUpdate)
+    mod:AddCallback(ModCallbacks.MC_POST_RENDER, PERF.endPostRender)
+    mod:AddCallback(ModCallbacks.MC_POST_PLAYER_RENDER, PERF.endPlayerRender)
+    mod:AddCallback(ModCallbacks.MC_ENTITY_TAKE_DMG, PERF.endTakeDmg)
+    mod:AddCallback(ModCallbacks.MC_POST_ENTITY_KILL, PERF.endKill)
+    mod:AddCallback(ModCallbacks.MC_EVALUATE_CACHE, PERF.endEval)
+end
