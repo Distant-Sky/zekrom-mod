@@ -192,6 +192,7 @@ mod.pendingSetup  = {}   -- [controller] = wait a few frames before granting ite
 mod.sizeApplied   = {}
 mod.sizeValue     = {}
 mod.sizeMod       = {}
+mod.sizeBaseline  = {}
 mod.sizeInit      = {}
 mod.lastSize      = {}
 mod.lastSpriteScale = {}
@@ -483,7 +484,9 @@ function mod:GetEnergyCap(player)
 end
 
 function mod:GetSize(player)
-    local s = safe(function() return player.SpriteScale.X end) or 1.0
+    -- SpriteScale.X is negative while the character faces left; comparing the
+    -- signed value treats every turn as a size change. Always use magnitude.
+    local s = math.abs(safe(function() return player.SpriteScale.X end) or 1.0)
     if s <= 0 then s = 1.0 end
     return s
 end
@@ -500,7 +503,7 @@ function mod:ApplyInitialSize(player)
     if self.sizeInit[key] then return end
     self.sizeInit[key] = true
 
-    local cur = safe(function() return player.SpriteScale.X end) or 1.0
+    local cur = math.abs(safe(function() return player.SpriteScale.X end) or 1.0)
     if cur <= 0 then cur = 1.0 end
     local target = math.max(cur, 1.15)
     safe(function() player.SpriteScale = Vector(target, target) end)
@@ -518,11 +521,30 @@ function mod:TrackSize(player)
     local key = cid(player)
     if not self.sizeInit[key] then return end
     local now = (Game() and Game():GetFrameCount()) or 0
-    local sm = safe(function() return player.SizeMulti.X end) or 1.0
-    local ss = safe(function() return player.SpriteScale.X end) or 1.0
+    local sm = math.abs(safe(function() return player.SizeMulti.X end) or 1.0)
+    -- Signed SpriteScale.X flips with the facing direction; using it raw made
+    -- every left/right turn look like a size change and walked sizeMod down to
+    -- its clamp, which silently crushed the damage multiplier.
+    local ss = math.abs(safe(function() return player.SpriteScale.X end) or 1.0)
     if ss <= 0 then ss = 1.0 end
     local lsm = self.lastSize[key] or sm
     local lss = self.lastSpriteScale[key] or ss
+
+    -- Self-heal for saves already damaged by the signed-scale bug: the counter
+    -- can be pinned near its lower clamp while the sprite never actually
+    -- shrank. Reset it once so an in-progress run recovers without a restart.
+    local baseline = self.sizeBaseline[key]
+    if not baseline then
+        self.sizeBaseline[key] = ss
+    elseif (self.sizeMod[key] or 1) <= -4 and math.abs(ss - baseline) < 0.01 then
+        self.sizeMod[key] = 1
+        self.lastSize[key] = sm
+        self.lastSpriteScale[key] = ss
+        self:Log("sizeMod self-heal: pinned counter reset to 1")
+        safe(function() player:AddCacheFlags(CacheFlag.CACHE_DAMAGE) end)
+        safe(function() player:EvaluateItems() end)
+        return
+    end
 
     if now <= (self.rebaseUntil[key] or 0) then
         self.lastSize[key] = sm
@@ -935,6 +957,24 @@ function mod:OnEvaluateCache(player, flag)
         local target = (base + 0.2 * stacks) * mult * 0.8
         if safe(function() return player:HasCollectible(ID_SPIRIT_SWORD) end) then
             target = target + 3.5
+        end
+        -- Zekrom's claw damage never legitimately lands below 1; a sub-1 panel
+        -- value means one of the corrections above went wrong, so leave a
+        -- breadcrumb with the exact inputs instead of guessing later.
+        if target < 1.0 then
+            safe(function()
+                Isaac.DebugString("[Zekrom][DMG] target=" .. tostring(target)
+                    .. " cur=" .. tostring(cur)
+                    .. " storedBase=" .. tostring(storedBase)
+                    .. " applied=" .. tostring(appliedSet.damage)
+                    .. " base=" .. tostring(base)
+                    .. " sizeMod=" .. tostring(x)
+                    .. " mult=" .. tostring(mult)
+                    .. " ss=" .. tostring(ss)
+                    .. " stacks=" .. tostring(stacks)
+                    .. " ipecac=" .. tostring(safe(function()
+                        return player:HasCollectible(ID_IPECAC) end)))
+            end)
         end
         player.Damage = target
         appliedSet.damage = target
@@ -4326,6 +4366,7 @@ function mod:ResetPlayerState(player)
     self.sizeApplied[key] = nil
     self.sizeValue[key] = nil
     self.sizeMod[key] = nil
+    self.sizeBaseline[key] = nil
     self.sizeInit[key] = nil
     self.lastSize[key] = nil
     self.lastSpriteScale[key] = nil
@@ -4567,6 +4608,7 @@ function mod:OnGameStarted(isContinued)
     self.sizeApplied = {}
     self.sizeValue = {}
     self.sizeMod = {}
+    self.sizeBaseline = {}
     self.sizeInit = {}
     self.lastSize = {}
     self.lastSpriteScale = {}
