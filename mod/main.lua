@@ -2612,7 +2612,7 @@ function mod:ChainLightning(player, pos)
         hit[GetPtrHash(best)] = true
         hops = hops + 1
         self:SpawnArcVisual(player, best.Position)
-        safe(function() best:TakeDamage(arcDmg, 0, EntityRef(player), 0) end)
+        self:VoltageDamage(best, arcDmg, player)
         from = best.Position
     end
 end
@@ -2660,7 +2660,7 @@ function mod:UseFusionBolt(player)
                 local ptr = GetPtrHash(ent)
                 if not hitRing[ptr] and (ent.Position - player.Position):Length() <= 140 then
                     hitRing[ptr] = true
-                    safe(function() ent:TakeDamage(arcDmg, 0, EntityRef(player), 0) end)
+                    self:VoltageDamage(ent, arcDmg, player)
                 end
             end
         end
@@ -2672,13 +2672,38 @@ end
 
 -- Whole-room damage for the Jacob's Ladder field. Shared by the opening burst
 -- and the repeating ticks so both use the same target filter.
+-- Teravolt damage rule for the bolt: normal targets take damage as usual, while
+-- damage-immune targets (Poky and friends) are only killed when this single hit
+-- is already lethal. That keeps the "the bolt slams into the toughest-looking
+-- target" quirk, but lets a sufficiently strong Zekrom actually break through
+-- instead of always wasting the shot.
+-- There is no DamageFlag that ignores enemy immunity (DAMAGE_INVINCIBLE only
+-- applies to players), so a lethal hit is resolved with KillWithSource.
+function mod:VoltageDamage(ent, dmg, player)
+    if not ent or not dmg or dmg <= 0 then return end
+    if safe(function() return ent:IsVulnerableEnemy() end) == true then
+        safe(function() ent:TakeDamage(dmg, 0, EntityRef(player), 0) end)
+        return
+    end
+    -- Immune target: only a lethal single hit gets through.
+    local hp = safe(function() return ent.HitPoints end) or 0
+    if hp <= 0 or dmg < hp then return end
+    local ok = safe(function()
+        ent:KillWithSource(EntityRef(player))
+        return true
+    end)
+    if not ok then
+        safe(function() ent:Kill() end)
+    end
+end
+
 function mod:JacobWaveHitRoom(player, dmg)
     if not player or not dmg or dmg <= 0 then return end
     for _, ent in ipairs(self:GetCachedRoomEntities()) do
         if ent and ent:Exists() and not ent:IsDead()
             and safe(function() return ent:IsActiveEnemy(false) end)
             and not safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end) then
-            safe(function() ent:TakeDamage(dmg, 0, EntityRef(player), 0) end)
+            self:VoltageDamage(ent, dmg, player)
         end
     end
 end
@@ -2765,7 +2790,7 @@ function mod:CastFusionBolt(player)
             local friendly = safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end)
             if isEnemy and not friendly then
                 if (ent.Position - pos):Length() <= 95 then
-                    safe(function() ent:TakeDamage(dmg, 0, EntityRef(player), 0) end)
+                    self:VoltageDamage(ent, dmg, player)
                     safe(function() ent:SetWeaknessCountdown(600) end)
                 end
             end
