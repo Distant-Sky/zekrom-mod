@@ -49,6 +49,27 @@ local ID_TRISAGION   = 533
 local ID_EYE_TUMOR   = 558
 local ID_CURSE_EYE   = 316
 local TRINKET_FOUND_SOUL = 180
+-- Items / trinket that grant raw INVINCIBILITY (the flashing, cannot-shoot
+-- state) rather than Book of Shadows' shield. The vanilla skin was replaced
+-- with a transparent sheet, which also erased the rainbow tint, so these
+-- states have no visual at all now. A shield effect of equal length is granted
+-- so the (already restored) glow layer has something to draw.
+--   c77 My Little Unicorn   c93 GameKid     c298 Unicorn Stump
+--   c299 Taurus             c326 Breath of Life   t8 Game Kid trinket
+-- Cards (The Chariot k8) and pills (Power Pill p36 / p45) grant raw
+-- invincibility without a collectible effect, so they are caught by the
+-- HasInvincibility fallback instead.
+local INVINCIBLE_COLLECTIBLES = {
+    [77] = true,
+    [93] = true,
+    [298] = true,
+    [299] = true,
+    [326] = true,
+}
+local INVINCIBLE_TRINKET = 8
+-- Book of Shadows grants the shield WITHOUT blocking the ability to shoot,
+-- which is exactly the property we want to keep on Zekrom.
+local SHIELD_EFFECT_ID = 58
 local ID_MONSTROS_LUNG = 229
 local ID_SOY_MILK     = 330
 local ID_ALMOND_MILK  = 561
@@ -208,6 +229,7 @@ mod.packCount     = {}
 mod.killCount     = {}
 mod.costumeFixed  = {}
 mod.glowFixed     = {}
+mod.invincibleShield = {}  -- [cid] = true while the mod granted the shield
 mod.costumeSprites = {}
 mod.bodySprites   = {}
 mod.drawSprites   = {}
@@ -2508,6 +2530,52 @@ function mod:UpdateBoltRoom(player)
     end
 end
 
+-- True when the player is invincible because of an item / trinket / card / pill,
+-- not because of post-hit invulnerability frames.
+function mod:HasInvincibilitySource(player)
+    local effects = safe(function() return player:GetEffects() end)
+    if effects then
+        for id in pairs(INVINCIBLE_COLLECTIBLES) do
+            if safe(function() return effects:HasCollectibleEffect(id) end) == true then
+                return true
+            end
+        end
+        if safe(function() return effects:HasTrinketEffect(INVINCIBLE_TRINKET) end) == true then
+            return true
+        end
+    end
+    -- Cards and pills grant raw invincibility with no collectible effect. Hurt
+    -- i-frames also report invincibility, so they have to be excluded or the
+    -- shield would flash on every hit taken.
+    if safe(function() return player:HasInvincibility() end) == true then
+        local hurtFrames = safe(function() return player:GetDamageCooldown() end) or 0
+        if hurtFrames <= 0 then return true end
+    end
+    return false
+end
+
+-- Grants a Book of Shadows shield while an invincibility item is active, so the
+-- state is visible on Zekrom again. The shield does not stop the claw, so the
+-- "can attack while invincible" behaviour is preserved on purpose.
+function mod:UpdateInvincibleShield(player)
+    local key = cid(player)
+    local effects = safe(function() return player:GetEffects() end)
+    if not effects then return end
+    local source = self:HasInvincibilitySource(player)
+    local hasShield = safe(function()
+        return effects:HasCollectibleEffect(SHIELD_EFFECT_ID) end) == true
+    if source and not hasShield then
+        safe(function() effects:AddCollectibleEffect(SHIELD_EFFECT_ID, false, 1) end)
+        self.invincibleShield[key] = true
+        self:Log("invincibility shield granted")
+    elseif not source and self.invincibleShield[key] then
+        -- Only take back a shield this code granted; a real Book of Shadows
+        -- shield is left alone.
+        safe(function() effects:RemoveCollectibleEffect(SHIELD_EFFECT_ID, -1) end)
+        self.invincibleShield[key] = nil
+    end
+end
+
 -- One arc hop is half a claw's worth of damage. The vanilla CHAIN_LIGHTNING
 -- effect only ever deals its own hardcoded 0.1 because it ignores
 -- CollisionDamage, so the chain damage is resolved here instead of relying on
@@ -4247,6 +4315,7 @@ function mod:OnPostUpdate()
             self:UpdateMawCharge(p)
             self:UpdateMomKnifeState(p)
             self:UpdateBoltRoom(p)
+            self:UpdateInvincibleShield(p)
             if not self:UpdateCurseEye(p) then
                 if not self:UpdateChocolateMilk(p) then
                     self:UpdateNormalClaw(p)
@@ -4516,6 +4585,7 @@ function mod:ResetLevelVisualState(player)
     -- The player sprite can be rebuilt on respawn / level change, which drops
     -- the per-layer spritesheet replacement; force it to be applied again.
     self.glowFixed[key] = nil
+    self.invincibleShield[key] = nil
     self.mawCharge[key] = nil
     self.pendingOneShotCharge[key] = nil
     self.momKnifeMode[key] = nil
@@ -4677,6 +4747,7 @@ function mod:OnGameStarted(isContinued)
     self.swingState = {}
     self.costumeFixed = {}
     self.glowFixed = {}
+    self.invincibleShield = {}
     self.costumeSprites = {}
     self.bodySprites = {}
     self.drawSprites = {}
