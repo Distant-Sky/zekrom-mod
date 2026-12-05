@@ -207,6 +207,7 @@ mod.batteryTrinketIds = nil
 mod.packCount     = {}
 mod.killCount     = {}
 mod.costumeFixed  = {}
+mod.glowFixed     = {}
 mod.costumeSprites = {}
 mod.bodySprites   = {}
 mod.drawSprites   = {}
@@ -4512,6 +4513,9 @@ function mod:ResetLevelVisualState(player)
         end
         self.lungDisabled[key] = nil
     end
+    -- The player sprite can be rebuilt on respawn / level change, which drops
+    -- the per-layer spritesheet replacement; force it to be applied again.
+    self.glowFixed[key] = nil
     self.mawCharge[key] = nil
     self.pendingOneShotCharge[key] = nil
     self.momKnifeMode[key] = nil
@@ -4672,6 +4676,7 @@ function mod:OnGameStarted(isContinued)
     self.rings = {}
     self.swingState = {}
     self.costumeFixed = {}
+    self.glowFixed = {}
     self.costumeSprites = {}
     self.bodySprites = {}
     self.drawSprites = {}
@@ -4767,11 +4772,39 @@ function mod:OnPlayerRender(player, offset)
     end
 end
 
+-- The Zekrom skin is a fully transparent sheet so the vanilla body is invisible.
+-- The invincibility shield (Book of Shadows, Gamekid, My Little Unicorn, ...) is
+-- drawn by the engine on the player's "glow" layer straight from that sheet, so
+-- it disappeared along with the body. ReplaceSpritesheet only affects the layer
+-- it is given, so point just the glow layer back at the vanilla sheet and leave
+-- the body transparent.
+local GLOW_LAYER = (PlayerSpriteLayer and PlayerSpriteLayer.SPRITE_GLOW) or 0
+local GLOW_SHEET = "characters/costumes/character_001_isaac.png"
+
+function mod:EnsureGlowLayer(player)
+    local key = cid(player)
+    if self.glowFixed[key] then return end
+    local spr = safe(function() return player:GetSprite() end)
+    if not spr then return end
+    local ok = safe(function()
+        return spr:ReplaceSpritesheet(GLOW_LAYER, GLOW_SHEET)
+    end)
+    -- Repentance+ returns false when the sheet is already the requested one,
+    -- which is a success for our purposes; only a nil result can mean the call
+    -- itself failed.
+    if ok ~= nil then
+        safe(function() spr:LoadGraphics() end)
+        self.glowFixed[key] = true
+        self:Log("glow layer restored for shield rendering")
+    end
+end
+
 function mod:DrawBody(player)
     local game = Game()
     if not game then return end
     local key = cid(player)
     if not self.deathStart then self.deathStart = {} end
+    self:EnsureGlowLayer(player)
     if not self:EnsureDrawSprite(key) then return end
     local spr = self.drawSprites[key]
     local ps = safe(function() return player:GetSprite() end)
