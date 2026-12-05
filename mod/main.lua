@@ -2503,25 +2503,35 @@ function mod:OnEffectUpdate(eff)
 end
 
 -- ============================================================ Fusion Bolt
+-- A target the bolt is allowed to touch at all: alive, a real enemy, and not
+-- charmed/summoned. Friendly monsters take no damage from Zekrom's lightning,
+-- so they are filtered out here as well as at the damage site.
+function mod:IsHostileTarget(ent)
+    if not ent or not ent:Exists() or ent:IsDead() then return false end
+    if safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end) == true then
+        return false
+    end
+    return safe(function() return ent:IsActiveEnemy(false) end) == true
+end
+
+-- Target priority: the highest-HP target the claw could actually damage wins.
+-- Damage-immune entities (Poky and friends) are only considered when nothing
+-- hittable is left on screen, so a 100 HP Poky no longer steals every bolt
+-- while normal enemies are standing around.
 function mod:FindBoltTarget()
-    local best, bestHp = nil, -1
+    local bestVuln, bestVulnHp = nil, -1
+    local bestImmune, bestImmuneHp = nil, -1
     for _, ent in ipairs(safe(function() return Isaac.GetRoomEntities() end) or {}) do
-        if ent and ent:Exists() and not ent:IsDead() then
-            local isEnemy = safe(function() return ent:IsActiveEnemy(false) end)
-            -- NOTE: only IsActiveEnemy is checked on purpose. A Poky has 100 HP
-            -- and is damage-immune, so the bolt locks onto it and gets eaten;
-            -- that "wastes the bolt on the toughest-looking target" behaviour is
-            -- an accepted, intended quirk (Teravolt flavour), not a bug.
-            local friendly = safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end)
-            if isEnemy and not friendly then
-                local hp = safe(function() return ent.HitPoints end) or 0
-                if hp > bestHp then
-                    best, bestHp = ent, hp
-                end
+        if self:IsHostileTarget(ent) then
+            local hp = safe(function() return ent.HitPoints end) or 0
+            if safe(function() return ent:IsVulnerableEnemy() end) == true then
+                if hp > bestVulnHp then bestVuln, bestVulnHp = ent, hp end
+            else
+                if hp > bestImmuneHp then bestImmune, bestImmuneHp = ent, hp end
             end
         end
     end
-    return best
+    return bestVuln or bestImmune
 end
 
 function mod:UpdateBoltRoom(player)
@@ -2672,28 +2682,37 @@ end
 
 -- Whole-room damage for the Jacob's Ladder field. Shared by the opening burst
 -- and the repeating ticks so both use the same target filter.
--- Teravolt damage rule for the bolt: normal targets take damage as usual, while
--- damage-immune targets (Poky and friends) are only killed when this single hit
--- is already lethal. That keeps the "the bolt slams into the toughest-looking
--- target" quirk, but lets a sufficiently strong Zekrom actually break through
--- instead of always wasting the shot.
--- There is no DamageFlag that ignores enemy immunity (DAMAGE_INVINCIBLE only
--- applies to players), so a lethal hit is resolved with KillWithSource.
+-- Teravolt damage rule for every bolt path.
+--   * hostile check first: friendly monsters never take Zekrom's damage
+--   * normal target  -> ordinary TakeDamage
+--   * immune target  -> try TakeDamage once; the engine buffers damage for the
+--     NEXT frame, so the HP cannot be compared within the same tick. For a
+--     target that is already known to be immune we therefore write the damage
+--     straight into HitPoints, and kill it through the normal death path when
+--     that would bring it to 0 or below.
 function mod:VoltageDamage(ent, dmg, player)
     if not ent or not dmg or dmg <= 0 then return end
+    if not self:IsHostileTarget(ent) then return end
     if safe(function() return ent:IsVulnerableEnemy() end) == true then
         safe(function() ent:TakeDamage(dmg, 0, EntityRef(player), 0) end)
         return
     end
-    -- Immune target: only a lethal single hit gets through.
+    -- Immune target: still attempt the normal call first.
+    safe(function() ent:TakeDamage(dmg, 0, EntityRef(player), 0) end)
     local hp = safe(function() return ent.HitPoints end) or 0
-    if hp <= 0 or dmg < hp then return end
-    local ok = safe(function()
-        ent:KillWithSource(EntityRef(player))
-        return true
-    end)
-    if not ok then
-        safe(function() ent:Kill() end)
+    if hp <= 0 then return end
+    local newHp = hp - dmg
+    if newHp <= 0 then
+        -- Lethal: run the real death path so drops and kill attribution work.
+        local ok = safe(function()
+            ent:KillWithSource(EntityRef(player))
+            return true
+        end)
+        if not ok then
+            safe(function() ent:Kill() end)
+        end
+    else
+        safe(function() ent.HitPoints = newHp end)
     end
 end
 
