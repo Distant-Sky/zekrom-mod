@@ -52,6 +52,23 @@ local TRINKET_FOUND_SOUL = 180
 local ID_MONSTROS_LUNG = 229
 local ID_SOY_MILK     = 330
 local ID_ALMOND_MILK  = 561
+local ID_PLAYDOUGH_COOKIE = 570
+-- Playdough Cookie (c570) rolls one colour per claw, the same way it rolls one
+-- colour per tear. Blue (Proptosis range decay) and purple (homing / Brain
+-- Worm) have no meaning for an instant melee hit, so they fall through to "no
+-- effect" while keeping their slot in the roll.
+local COOKIE_NONE      = 1  -- light brown
+local COOKIE_POISON    = 2  -- green
+local COOKIE_FEAR      = 3  -- yellow
+local COOKIE_CHARM     = 4  -- pink
+local COOKIE_SLOW      = 5  -- light blue: slow + freeze on kill
+local COOKIE_BLUE      = 6  -- dark blue: no effect on a claw
+local COOKIE_RED_DMG   = 7  -- red: double damage
+local COOKIE_PURPLE    = 8  -- purple: no effect on a claw
+local COOKIE_MARK      = 9  -- orange: mark / bait
+local COOKIE_FIRE      = 10 -- fire: Fire Mind
+local COOKIE_RED_PETRIFY = 11 -- red (alternate outcome): petrify
+local COOKIE_COLOR_COUNT = 10
 -- On-hit proc tears are spawned by the claw itself. They must survive the
 -- native-tear suppression in OnFireTear, otherwise they are removed on the
 -- very frame they exist. Keyed by raw variant so load order cannot matter.
@@ -1049,20 +1066,26 @@ function mod:GetReach(player)
     return reach
 end
 
-function mod:GetClawHitPoint(ent, origin)
+function mod:GetClawHitPoint(ent, origin, rx, ry)
     if not ent or not origin then return ent and ent.Position end
     local pos = ent.Position
-    local size = safe(function() return ent.Size end) or 0
-    if size <= 0 then return pos end
-    local sx = safe(function() return ent.SizeMulti.X end) or 1
-    local sy = safe(function() return ent.SizeMulti.Y end) or 1
-    if sx <= 0 then sx = 1 end
-    if sy <= 0 then sy = 1 end
+    -- rx/ry come from GetClawTargets(): the collision ellipse does not change
+    -- within a tick, and lingering-zone volleys would otherwise allocate 3 pcall
+    -- closures per entity per zone just to read it.
+    if not rx then
+        local size = safe(function() return ent.Size end) or 0
+        local sx = safe(function() return ent.SizeMulti.X end) or 1
+        local sy = safe(function() return ent.SizeMulti.Y end) or 1
+        if sx <= 0 then sx = 1 end
+        if sy <= 0 then sy = 1 end
+        rx = size > 0 and size * sx or 0
+        ry = size > 0 and size * sy or 0
+    end
+    if rx <= 0 then return pos end
     local vx, vy = origin.X - pos.X, origin.Y - pos.Y
     local d = math.sqrt(vx * vx + vy * vy)
     if d < 0.01 then return pos end
     local ux, uy = vx / d, vy / d
-    local rx, ry = size * sx, size * sy
     -- Radius of the enemy's collision ellipse in the direction of the claw.
     local rdir = 1.0 / math.sqrt((ux / rx) ^ 2 + (uy / ry) ^ 2)
     return pos + Vector(ux, uy) * rdir
@@ -1218,6 +1241,15 @@ function mod:RollClawProcs(player)
     end
     if has(459) then -- Sinus Infection: 20% sticky booger tear on hit
         procs[459] = roll(0.20)
+    end
+    if has(ID_PLAYDOUGH_COOKIE) then -- Playdough Cookie: one colour per claw
+        local color = math.random(COOKIE_COLOR_COUNT)
+        -- Red has two outcomes in vanilla; resolve which one here so the damage
+        -- calculation and the on-hit effect agree with each other.
+        if color == COOKIE_RED_DMG and math.random() < 0.5 then
+            color = COOKIE_RED_PETRIFY
+        end
+        procs[ID_PLAYDOUGH_COOKIE] = color
     end
     if safe(function() return player:HasPlayerForm(PlayerForm.PLAYERFORM_GUPPY) end) then
         procs.guppy = true
@@ -1396,6 +1428,37 @@ function mod:SpawnOnHitTear(player, ent, variant, damage, tearFlag)
     end
 end
 
+-- Applies one Playdough Cookie colour to a struck enemy. The red "double
+-- damage" outcome is already applied in the damage sum, so it does nothing
+-- here; that keeps the two paths from doubling twice.
+function mod:ApplyClayCookie(player, ent, color)
+    if not player or not ent or not color then return end
+    local ref = EntityRef(player)
+    if color == COOKIE_POISON then
+        safe(function() ent:AddPoison(ref, 90, 1) end)
+    elseif color == COOKIE_FEAR then
+        safe(function() ent:AddFear(ref, 90) end)
+    elseif color == COOKIE_CHARM then
+        safe(function() ent:AddCharmed(ref, 90) end)
+    elseif color == COOKIE_SLOW then
+        -- Light blue: slow now, and freeze the corpse when it dies (FLAG_ICE is
+        -- exactly "flagged to become frozen on death").
+        safe(function()
+            ent:AddSlowing(ref, 90, 0.5, Color(0.55, 0.85, 1.0, 1.0, 0, 0, 0))
+        end)
+        safe(function() ent:AddEntityFlags(EntityFlag.FLAG_ICE) end)
+    elseif color == COOKIE_MARK then
+        -- Orange: marked enemy is targeted by its neighbours.
+        safe(function() ent:AddEntityFlags(EntityFlag.FLAG_BAITED) end)
+    elseif color == COOKIE_FIRE then
+        safe(function() ent:AddBurn(ref, 90, 1) end)
+    elseif color == COOKIE_RED_PETRIFY then
+        -- No native "petrify" API exists; a long freeze is the closest
+        -- behaviour (immobile, cannot attack) and keeps the red split fair.
+        safe(function() ent:AddFreeze(ref, 90) end)
+    end
+end
+
 function mod:ApplyClawProcs(player, ent, procs, spawned, dmg, skipDirectDamage)
     if not ent or not procs then return end
     local pos = ent.Position
@@ -1450,6 +1513,9 @@ function mod:ApplyClawProcs(player, ent, procs, spawned, dmg, skipDirectDamage)
     if procs[459] then -- Sinus Infection
         self:SpawnOnHitTear(player, ent, 26, 0, TearFlags.TEAR_BOOGER)
     end
+    if procs[ID_PLAYDOUGH_COOKIE] then -- Playdough Cookie
+        self:ApplyClayCookie(player, ent, procs[ID_PLAYDOUGH_COOKIE])
+    end
 end
 
 function mod:ApplyClawProcAggregate(player, ent, agg, spawned)
@@ -1487,6 +1553,9 @@ function mod:ApplyClawProcAggregate(player, ent, agg, spawned)
     if agg[459] then -- Sinus Infection
         self:SpawnOnHitTear(player, ent, 26, 0, TearFlags.TEAR_BOOGER)
     end
+    if agg[ID_PLAYDOUGH_COOKIE] then -- Playdough Cookie
+        self:ApplyClayCookie(player, ent, agg[ID_PLAYDOUGH_COOKIE])
+    end
 end
 
 function mod:GetCachedRoomEntities()
@@ -1495,6 +1564,7 @@ function mod:GetCachedRoomEntities()
         self.cacheFrame = frame
         self.cacheEntities = safe(function() return Isaac.GetRoomEntities() end) or {}
         self.cacheGrids = nil
+        self.clawTargets = nil
     end
     return self.cacheEntities
 end
@@ -1505,6 +1575,7 @@ function mod:GetCachedGrids()
         self.cacheFrame = frame
         self.cacheEntities = safe(function() return Isaac.GetRoomEntities() end) or {}
         self.cacheGrids = nil
+        self.clawTargets = nil
     end
     if self.cacheGrids then return self.cacheGrids end
     local grids = {}
@@ -1524,6 +1595,46 @@ function mod:GetCachedGrids()
     end
     self.cacheGrids = grids
     return grids
+end
+
+-- Per-tick cache of "entities a claw can hit", plus the collision-ellipse radii
+-- GetClawHitPoint needs. Those three predicates and the size fields are static
+-- within one tick, but UpdateLingeringClaws calls MeleeHitVolley once per
+-- lingering zone, so without this the same entity pays 6 pcall closures again
+-- for every zone (measured: 8.2 ms/tick with Anti-Gravity + Almond Milk).
+-- Liveness (Exists/IsDead) is deliberately NOT cached: callers still check it
+-- per zone so a target killed by an earlier zone is never hit twice.
+-- The radii are kept in flat maps (no per-entity tables) to add no new garbage.
+function mod:GetClawTargets()
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    local cached = self.clawTargets
+    if cached and cached.frame == frame then return cached end
+    local valid, rx, ry = {}, {}, {}
+    for _, ent in ipairs(self:GetCachedRoomEntities()) do
+        if ent and ent:Exists() and not ent:IsDead() then
+            local isEnemy = safe(function() return ent:IsActiveEnemy(false) end)
+            if isEnemy and safe(function() return ent:IsVulnerableEnemy() end)
+                and not safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end) then
+                local size = safe(function() return ent.Size end) or 0
+                local sx = safe(function() return ent.SizeMulti.X end) or 1
+                local sy = safe(function() return ent.SizeMulti.Y end) or 1
+                if sx <= 0 then sx = 1 end
+                if sy <= 0 then sy = 1 end
+                local ptr = GetPtrHash(ent)
+                valid[ptr] = true
+                if size > 0 then
+                    rx[ptr] = size * sx
+                    ry[ptr] = size * sy
+                else
+                    rx[ptr] = 0
+                    ry[ptr] = 0
+                end
+            end
+        end
+    end
+    cached = { frame = frame, valid = valid, rx = rx, ry = ry }
+    self.clawTargets = cached
+    return cached
 end
 
 function mod:DestroyHostileTears(player, claws, originPos)
@@ -1581,13 +1692,15 @@ function mod:MeleeHitVolley(player, claws, origin, enemiesOnly)
         return 1.0
     end
 
+    local clawTargets = self:GetClawTargets()
     for _, ent in ipairs(self:GetCachedRoomEntities()) do
         if ent and ent:Exists() and not ent:IsDead() then
-            local isEnemy = safe(function() return ent:IsActiveEnemy(false) end)
-            local vulnerable = safe(function() return ent:IsVulnerableEnemy() end)
-            local friendly = safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end)
-            if isEnemy and vulnerable and not friendly then
-                local hitPoint = self:GetClawHitPoint(ent, originPos)
+            -- validity + collision ellipse come from the per-tick cache instead
+            -- of 6 pcall closures per entity per lingering zone.
+            local ptr = GetPtrHash(ent)
+            if clawTargets.valid[ptr] then
+                local hitPoint = self:GetClawHitPoint(ent, originPos,
+                    clawTargets.rx[ptr], clawTargets.ry[ptr])
                 local off = hitPoint - originPos
                 local dist = off:Length()
                 local nx, ny = 0, 0
@@ -1597,7 +1710,6 @@ function mod:MeleeHitVolley(player, claws, origin, enemiesOnly)
                 local euthanasia = false
                 local boss = safe(function() return ent:IsBoss() end)
                 local agg = {}
-                local ptr = GetPtrHash(ent)
                 local hitClaws = {}
                 for _, c in ipairs(claws) do
                     local dot = dist > 0.01 and (c.dir.X * nx + c.dir.Y * ny) or 0
@@ -1608,6 +1720,9 @@ function mod:MeleeHitVolley(player, claws, origin, enemiesOnly)
                         local dmg = c.damage * deadEye * rm * attackMult
                         if c.procs[443] then dmg = dmg * 4.0 end
                         if c.procs[150] then dmg = dmg * 3.2 end
+                        if c.procs[ID_PLAYDOUGH_COOKIE] == COOKIE_RED_DMG then
+                            dmg = dmg * 2.0
+                        end
                         total = total + dmg
                         if c.procs[257] then total = total + dmg end
                         if c.procs[374] then total = total + dmg * 3.0 end
@@ -1615,7 +1730,14 @@ function mod:MeleeHitVolley(player, claws, origin, enemiesOnly)
                             if boss then total = total + dmg * 3.0 else euthanasia = true end
                         end
                         for id, on in pairs(c.procs) do
-                            if on then agg[id] = (agg[id] or 0) + 1 end
+                            -- Playdough Cookie stores a colour, not a flag;
+                            -- summing it would turn the colour into a count.
+                            if on and id ~= ID_PLAYDOUGH_COOKIE then
+                                agg[id] = (agg[id] or 0) + 1
+                            end
+                        end
+                        if c.procs[ID_PLAYDOUGH_COOKIE] and not agg[ID_PLAYDOUGH_COOKIE] then
+                            agg[ID_PLAYDOUGH_COOKIE] = c.procs[ID_PLAYDOUGH_COOKIE]
                         end
                         if c.procs.guppy then agg.guppy = (agg.guppy or 0) + 1 end
                     end
@@ -1712,13 +1834,23 @@ function mod:MeleeHit(player, dir, reach, damageOverride, origin)
     end
 
     -- Enemies
+    local clawTargets = self:GetClawTargets()
     for _, ent in ipairs(safe(function() return Isaac.GetRoomEntities() end) or {}) do
         if ent and ent:Exists() and not ent:IsDead() then
-            local isEnemy = safe(function() return ent:IsActiveEnemy(false) end)
-            local vulnerable = safe(function() return ent:IsVulnerableEnemy() end)
-            local friendly = safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end)
-            if isEnemy and vulnerable and not friendly then
-                local hitPoint = self:GetClawHitPoint(ent, originPos)
+            -- Fast path from the per-tick cache; an entity that appeared mid-tick
+            -- falls back to the original per-entity predicates.
+            local ptr = GetPtrHash(ent)
+            local crx, cry, target
+            if clawTargets.valid[ptr] then
+                target = true
+                crx, cry = clawTargets.rx[ptr], clawTargets.ry[ptr]
+            else
+                target = safe(function() return ent:IsActiveEnemy(false) end)
+                    and safe(function() return ent:IsVulnerableEnemy() end)
+                    and not safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end)
+            end
+            if target then
+                local hitPoint = self:GetClawHitPoint(ent, originPos, crx, cry)
                 local off = hitPoint - originPos
                 local dist = off:Length()
                 if dist <= reach + 25 then
@@ -1729,7 +1861,10 @@ function mod:MeleeHit(player, dir, reach, damageOverride, origin)
                         local dmg = baseDmg * damageMultFor(ent.Position)
                         if procs[443] then dmg = dmg * 4.0 end -- Apple!
                         if procs[150] then dmg = dmg * 3.2 end -- Tough Love
-                        self.clawKillMarks[GetPtrHash(ent)] = { player = player,
+                        if procs[ID_PLAYDOUGH_COOKIE] == COOKIE_RED_DMG then
+                            dmg = dmg * 2.0 -- Playdough Cookie red
+                        end
+                        self.clawKillMarks[ptr] = { player = player,
                             frame = (Game() and Game():GetFrameCount()) or 0 }
                         safe(function() ent:TakeDamage(dmg, 0, EntityRef(player), 0) end)
                         self:ApplyClawProcs(player, ent, procs, procSpawned, dmg)
@@ -2171,25 +2306,57 @@ function mod:UpdateBoltRoom(player)
     end
 end
 
+-- One arc hop is half a claw's worth of damage. The vanilla CHAIN_LIGHTNING
+-- effect only ever deals its own hardcoded 0.1 because it ignores
+-- CollisionDamage, so the chain damage is resolved here instead of relying on
+-- the effect. Every hop hits for the same amount.
+local ARC_HOP_DAMAGE_MULT = 0.5
+local ARC_HOP_RANGE = 120
+local ARC_MAX_HOPS = 4
+
 function mod:ChainLightning(player, pos)
     if not player or not pos then return end
     if not self.boltLadderActive[cid(player)] then return end
-    local best, bestDist = nil, 120
-    for _, ent in ipairs(self:GetCachedRoomEntities()) do
-        if ent and ent:Exists() and not ent:IsDead()
-            and safe(function() return ent:IsActiveEnemy(false) end)
-            and not safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end) then
-            local d = (ent.Position - pos):Length()
-            if d > 1 and d < bestDist then best, bestDist = ent, d end
+    local arcDmg = (player.Damage or 3.5) * ARC_HOP_DAMAGE_MULT
+    local hit = {}
+    local from = pos
+    local hops = 0
+    while hops < ARC_MAX_HOPS do
+        local best, bestDist = nil, ARC_HOP_RANGE
+        for _, ent in ipairs(self:GetCachedRoomEntities()) do
+            if ent and ent:Exists() and not ent:IsDead()
+                and safe(function() return ent:IsActiveEnemy(false) end)
+                and not safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end) then
+                local ptr = GetPtrHash(ent)
+                if not hit[ptr] then
+                    local d = (ent.Position - from):Length()
+                    if d > 1 and d < bestDist then best, bestDist = ent, d end
+                end
+            end
         end
+        if not best then break end
+        hit[GetPtrHash(best)] = true
+        hops = hops + 1
+        self:SpawnArcVisual(player, best.Position)
+        safe(function() best:TakeDamage(arcDmg, 0, EntityRef(player), 0) end)
+        from = best.Position
     end
+end
+
+-- Visual only. Clear the effect's own tear flags so it stops adding its
+-- hardcoded 0.1 on top of the damage resolved by the caller.
+function mod:SpawnArcVisual(player, pos)
     safe(function()
-        Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.CHAIN_LIGHTNING, 0,
+        local fx = Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.CHAIN_LIGHTNING, 0,
             pos, Vector.Zero, player)
+        if fx then
+            safe(function() fx.CollisionDamage = 0 end)
+            safe(function()
+                local eff = fx:ToEffect()
+                if eff then eff:SetTearFlags(TearFlags.TEAR_NORMAL) end
+            end)
+        end
     end)
-    if best then
-        safe(function() best:TakeDamage((player.Damage or 3.5) * 0.5, 0, EntityRef(player), 0) end)
-    end
 end
 
 function mod:UseFusionBolt(player)
@@ -2207,18 +2374,10 @@ function mod:UseFusionBolt(player)
         self.boltLadderActive[key] = true
         for i = 1, 8 do
             local a = (i - 1) / 8 * math.pi * 2
-            safe(function()
-                local fx = Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.CHAIN_LIGHTNING, 0,
-                    player.Position + Vector(math.cos(a), math.sin(a)) * 28,
-                    Vector.Zero, player)
-                if fx then
-                    -- The vanilla chain-lightning effect deals 0.1.
-                    -- Damage is applied explicitly below instead.
-                    safe(function() fx.CollisionDamage = 0 end)
-                end
-            end)
+            self:SpawnArcVisual(player,
+                player.Position + Vector(math.cos(a), math.sin(a)) * 28)
         end
-        local arcDmg = (player.Damage or 3.5) * 0.5
+        local arcDmg = (player.Damage or 3.5) * ARC_HOP_DAMAGE_MULT
         local hitRing = {}
         for _, ent in ipairs(self:GetCachedRoomEntities()) do
             if ent and ent:Exists() and not ent:IsDead()
@@ -3385,7 +3544,8 @@ function mod:UpdateNormalClaw(player, forcedDir, forcedMult)
         local untilFrame = frame + 54
         for _, c in ipairs(claws) do
             self.lingeringClaws[#self.lingeringClaws + 1] = {
-                owner = player, claw = c, origin = player.Position, untilFrame = untilFrame }
+                owner = player, claw = c, clawTbl = { c },
+                origin = player.Position, untilFrame = untilFrame }
         end
     end
     self:FireSpiritSwordBeam(player, dir)
@@ -3414,7 +3574,9 @@ function mod:UpdateLingeringClaws()
             or safe(function() return owner:IsDead() end) then
             table.remove(self.lingeringClaws, i)
         else
-            self:MeleeHitVolley(owner, { z.claw }, z.origin, true)
+            -- reuse the single-claw table created with the zone: with a high
+            -- fire rate this used to allocate one table per zone per 2 ticks.
+            self:MeleeHitVolley(owner, z.clawTbl or { z.claw }, z.origin, true)
         end
     end
 end
@@ -4875,6 +5037,9 @@ do
             "UpdateMomKnifeClaw", "UpdateKnifeVolleys", "UpdateKnifeDots", "MeleeHitVolley",
             "MeleeHit", "DestroyHostileTears", "ApplyClawProcAggregate",
             "CheckBatteryBumPayout", "ConvertChargeOverflow", "EnsureFlight", "DrawBody",
+            -- 0.7.29 additions (on-hit proc tears / Milk / Lung cover)
+            "RollClawProcs", "ApplyClawProcs", "SpawnOnHitTear",
+            "HasMilkFire", "IsLungCoveredByClaw",
         }
         for i = 1, #wrapped do
             local name = wrapped[i]
