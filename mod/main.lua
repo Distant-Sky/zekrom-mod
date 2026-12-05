@@ -69,6 +69,25 @@ local COOKIE_MARK      = 9  -- orange: mark / bait
 local COOKIE_FIRE      = 10 -- fire: Fire Mind
 local COOKIE_RED_PETRIFY = 11 -- red (alternate outcome): petrify
 local COOKIE_COLOR_COUNT = 10
+
+-- Fruit Cake (c418) rolls one random TearFlags value < 84 per claw. Bomb flags
+-- are NOT reproduced as bombs: by design they are redirected to the mod's own
+-- Ipecac-on-hit blast, so the claw keeps a single explosion code path.
+local ID_FRUIT_CAKE = 418
+local FRUIT_CAKE_FLAG_MAX = 83
+local FRUIT_CAKE_BOMB_FLAGS = {
+    [12] = true, -- TEAR_EXPLOSIVE (Ipecac)
+    [28] = true, -- TEAR_SAD_BOMB
+    [29] = true, -- TEAR_BUTT_BOMB
+    [35] = true, -- TEAR_GLITTER_BOMB
+    [36] = true, -- TEAR_SCATTER_BOMB
+    [37] = true, -- TEAR_STICKY
+    [45] = true, -- TEAR_CROSS_BOMB
+    [63] = true, -- TEAR_CREEP_TRAIL (Bob's Bladder)
+    [72] = true, -- TEAR_BLOOD_BOMB
+    [75] = true, -- TEAR_BRIMSTONE_BOMB
+    [78] = true, -- TEAR_GHOST_BOMB
+}
 -- On-hit proc tears are spawned by the claw itself. They must survive the
 -- native-tear suppression in OnFireTear, otherwise they are removed on the
 -- very frame they exist. Keyed by raw variant so load order cannot matter.
@@ -1258,15 +1277,25 @@ function mod:RollClawProcs(player)
         end
         procs[ID_PLAYDOUGH_COOKIE] = color
     end
+    if has(ID_FRUIT_CAKE) then -- Fruit Cake: one random TearFlags value per claw
+        -- flag 0 (TEAR_SPECTRAL) is a legal roll and 0 is truthy in Lua, so the
+        -- "did this roll" check must key off the entry existing, not its value.
+        procs[ID_FRUIT_CAKE] = math.random(0, FRUIT_CAKE_FLAG_MAX)
+    end
     if safe(function() return player:HasPlayerForm(PlayerForm.PLAYERFORM_GUPPY) end) then
         procs.guppy = true
     end
     return procs
 end
 
-function mod:ExplodeIpecac(player, pos)
+function mod:ExplodeIpecac(player, pos, force)
     if not player or not pos then return end
-    if not safe(function() return player:HasCollectible(ID_IPECAC) end) then return end
+    -- `force` lets Fruit Cake's bomb flags reuse this blast without owning
+    -- Ipecac; every other caller still requires the item.
+    if not force
+        and not safe(function() return player:HasCollectible(ID_IPECAC) end) then
+        return
+    end
     safe(function()
         Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.BOMB_EXPLOSION, 0,
             pos, Vector.Zero, player)
@@ -1466,6 +1495,92 @@ function mod:ApplyClayCookie(player, ent, color)
     end
 end
 
+-- Fruit Cake on-hit effect. Bomb rolls are redirected to the Ipecac blast
+-- (design decision, not vanilla). Flags that only describe a projectile in
+-- flight (homing, bounce, piercing, spectral, orbit, spiral, split, ...) have
+-- no meaning for an instant hit and are ignored, the same convention already
+-- used for the Playdough Cookie colours.
+function mod:ApplyFruitCakeFlag(player, ent, flag)
+    if not player or not ent or flag == nil then return end
+    if FRUIT_CAKE_BOMB_FLAGS[flag] then
+        -- Every bomb flag collapses into the mod's claw-explosion behaviour.
+        -- Forced because the roll must work without owning Ipecac.
+        self:ExplodeIpecac(player, ent.Position, true)
+        return
+    end
+    local ref = EntityRef(player)
+    local pos = ent.Position
+    if flag == 3 then -- TEAR_SLOW
+        safe(function()
+            ent:AddSlowing(ref, 90, 0.5, Color(0.55, 0.75, 1.0, 1.0, 0, 0, 0))
+        end)
+    elseif flag == 32 then -- TEAR_GISH (slow with a black tint)
+        safe(function()
+            ent:AddSlowing(ref, 90, 0.5, Color(0.2, 0.2, 0.2, 1.0, 0, 0, 0))
+        end)
+    elseif flag == 4 then -- TEAR_POISON
+        safe(function() ent:AddPoison(ref, 90, 1) end)
+    elseif flag == 5 then -- TEAR_FREEZE
+        safe(function() ent:AddFreeze(ref, 90) end)
+    elseif flag == 13 then -- TEAR_CHARM
+        safe(function() ent:AddCharmed(ref, 90) end)
+    elseif flag == 14 then -- TEAR_CONFUSION
+        safe(function() ent:AddConfusion(ref, 90, true) end)
+    elseif flag == 20 then -- TEAR_FEAR
+        safe(function() ent:AddFear(ref, 90) end)
+    elseif flag == 22 then -- TEAR_BURN
+        safe(function() ent:AddBurn(ref, 90, 1) end)
+    elseif flag == 21 or flag == 43 then -- TEAR_SHRINK / TEAR_GODS_FLESH
+        safe(function() ent:AddShrink(ref, 90) end)
+    elseif flag == 47 then -- TEAR_PERMANENT_CONFUSION
+        safe(function() ent:AddConfusion(ref, 600, true) end)
+    elseif flag == 53 then -- TEAR_MIDAS
+        safe(function() ent:AddMidasFreeze(ref, 90) end)
+    elseif flag == 65 then -- TEAR_ICE: flagged to freeze on death
+        safe(function() ent:AddEntityFlags(EntityFlag.FLAG_ICE) end)
+    elseif flag == 66 then -- TEAR_MAGNETIZE
+        safe(function() ent:AddEntityFlags(EntityFlag.FLAG_MAGNETIZED) end)
+    elseif flag == 67 then -- TEAR_BAIT
+        safe(function() ent:AddEntityFlags(EntityFlag.FLAG_BAITED) end)
+    elseif flag == 11 then -- TEAR_MULLIGAN: blue fly on hit
+        safe(function()
+            Isaac.Spawn(EntityType.ENTITY_FAMILIAR, FamiliarVariant.BLUE_FLY, 0,
+                pos, Vector.Zero, player)
+        end)
+    elseif flag == 48 then -- TEAR_BOOGER
+        self:SpawnOnHitTear(player, ent, 26, 0, TearFlags.TEAR_BOOGER)
+    elseif flag == 77 then -- TEAR_SPORE
+        self:SpawnOnHitTear(player, ent, 48, 0, TearFlags.TEAR_SPORE)
+    elseif flag == 33 then -- TEAR_MYSTERIOUS_LIQUID_CREEP
+        safe(function()
+            Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.CREEP_GREEN, 0,
+                pos, Vector.Zero, player)
+        end)
+    elseif flag == 39 then -- TEAR_LIGHT_FROM_HEAVEN
+        safe(function()
+            Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.LIGHT_BEAM, 0,
+                pos, Vector.Zero, player)
+        end)
+    elseif flag == 55 then -- TEAR_JACOBS
+        self:ChainLightning(player, pos)
+    elseif flag == 56 then -- TEAR_HORN
+        self:SpawnLittleHornHand(player, pos)
+    elseif flag == 76 then -- TEAR_RIFT
+        safe(function()
+            Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.BLACK_HOLE, 0,
+                pos, Vector.Zero, player)
+        end)
+    elseif flag == 24 or flag == 64 then -- TEAR_KNOCKBACK / TEAR_PUNCH
+        local off = pos - player.Position
+        if off:Length() > 0.01 then
+            local push = off:Normalized() * 8
+            safe(function() ent.Velocity = ent.Velocity + push end)
+        end
+    end
+    -- Remaining rolls are projectile-only or intentionally unimplemented on an
+    -- instant hit; they simply produce no effect.
+end
+
 function mod:ApplyClawProcs(player, ent, procs, spawned, dmg, skipDirectDamage)
     if not ent or not procs then return end
     local pos = ent.Position
@@ -1523,6 +1638,9 @@ function mod:ApplyClawProcs(player, ent, procs, spawned, dmg, skipDirectDamage)
     if procs[ID_PLAYDOUGH_COOKIE] then -- Playdough Cookie
         self:ApplyClayCookie(player, ent, procs[ID_PLAYDOUGH_COOKIE])
     end
+    if procs[ID_FRUIT_CAKE] ~= nil then -- Fruit Cake
+        self:ApplyFruitCakeFlag(player, ent, procs[ID_FRUIT_CAKE])
+    end
 end
 
 function mod:ApplyClawProcAggregate(player, ent, agg, spawned)
@@ -1562,6 +1680,9 @@ function mod:ApplyClawProcAggregate(player, ent, agg, spawned)
     end
     if agg[ID_PLAYDOUGH_COOKIE] then -- Playdough Cookie
         self:ApplyClayCookie(player, ent, agg[ID_PLAYDOUGH_COOKIE])
+    end
+    if agg[ID_FRUIT_CAKE] ~= nil then -- Fruit Cake
+        self:ApplyFruitCakeFlag(player, ent, agg[ID_FRUIT_CAKE])
     end
 end
 
@@ -1737,14 +1858,19 @@ function mod:MeleeHitVolley(player, claws, origin, enemiesOnly)
                             if boss then total = total + dmg * 3.0 else euthanasia = true end
                         end
                         for id, on in pairs(c.procs) do
-                            -- Playdough Cookie stores a colour, not a flag;
-                            -- summing it would turn the colour into a count.
-                            if on and id ~= ID_PLAYDOUGH_COOKIE then
+                            -- Playdough Cookie stores a colour and Fruit Cake a
+                            -- TearFlags value; summing either would turn the
+                            -- roll into a count and lose which effect it was.
+                            if on and id ~= ID_PLAYDOUGH_COOKIE
+                                and id ~= ID_FRUIT_CAKE then
                                 agg[id] = (agg[id] or 0) + 1
                             end
                         end
                         if c.procs[ID_PLAYDOUGH_COOKIE] and not agg[ID_PLAYDOUGH_COOKIE] then
                             agg[ID_PLAYDOUGH_COOKIE] = c.procs[ID_PLAYDOUGH_COOKIE]
+                        end
+                        if c.procs[ID_FRUIT_CAKE] ~= nil and agg[ID_FRUIT_CAKE] == nil then
+                            agg[ID_FRUIT_CAKE] = c.procs[ID_FRUIT_CAKE]
                         end
                         if c.procs.guppy then agg.guppy = (agg.guppy or 0) + 1 end
                     end
