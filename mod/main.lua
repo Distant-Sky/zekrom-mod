@@ -2895,6 +2895,14 @@ function mod:OnPrePickupCollision(pickup, collider)
     end
     if not self:IsZekrom(player) then return nil end
 
+    -- Shop purchases must run the vanilla path. Restock (c376) refills the slot
+    -- inside the engine's own purchase handling; returning true here skips that
+    -- flow, so the player paid, the pickup vanished, and the slot stayed empty.
+    -- Non-shop batteries and charged keys keep the collect animation below.
+    if safe(function() return pickup:IsShopItem() end) == true then
+        return nil
+    end
+
     -- Charged Key (e5.30.4): vanilla gives +1 key and 6 charge units. Both are
     -- granted when the collect animation finishes (see FinishPickupCollect).
     local keyVariant = (PickupVariant and PickupVariant.PICKUP_KEY) or 30
