@@ -929,11 +929,14 @@ function mod:OnEvaluateCache(player, flag)
         local mult = math.sqrt(ss) * (6 + x) / 6
 
         local cur = player.Damage or 3.5
-        local storedBase = baseSet.damage
-        local base = cacheBase(cur, appliedSet.damage, storedBase)
-        -- Ipecac's +40 flat damage is only worth +2 ATK for Zekrom. Store the
-        -- already-corrected base so this adjustment can never be applied twice.
-        if safe(function() return player:HasCollectible(149) end) and base ~= storedBase then
+        local prevBase = baseSet.damage
+        local prevApplied = appliedSet.damage
+        -- Work out the offset this stat should carry before touching the base,
+        -- so the recovery path below can record it as already applied.
+        local hasIpecac = safe(function()
+            return player:HasCollectible(ID_IPECAC) end) == true
+        local wantDelta = 0
+        if hasIpecac then
             local override = false
             for id in pairs(IPECAC_STAT_OVERRIDES) do
                 if safe(function() return player:HasCollectible(id) end) then
@@ -942,12 +945,44 @@ function mod:OnEvaluateCache(player, flag)
                 end
             end
             -- Tear replacements suppress Ipecac's raw stats entirely, so only
-            -- add the +2 instead of subtracting the +40 that is not there.
-            if override then
-                base = base + 2.0
+            -- the +2 is added instead of removing a +40 that is not there.
+            wantDelta = override and -2.0 or 38.0
+        end
+        local prevDelta = baseSet.delta or 0
+        local base
+        if prevBase == nil or prevApplied == nil then
+            base = cur
+            baseSet.delta = 0
+            prevDelta = 0
+        elseif prevBase < 0 then
+            -- Recovery from the old bug, which drove base negative. The live
+            -- stat is already post-correction, so adopt it as-is and record the
+            -- offset as applied, otherwise the +40 would land a third time.
+            base = cur
+            baseSet.delta = wantDelta
+            prevDelta = wantDelta
+        else
+            local diff = cur - prevApplied
+            if math.abs(diff) > 30 then
+                -- A jump this size means the stat was rebuilt from scratch, so
+                -- cur is a fresh engine base and still contains Ipecac's +40.
+                base = cur
+                baseSet.delta = 0
+                prevDelta = 0
             else
-                base = base - 40.0 + 2.0
+                -- Otherwise cur is "what the mod last wrote plus an outside
+                -- change" (Keeper's Sack buying stats, and similar). Carry the
+                -- delta into the base instead of treating cur as an untouched
+                -- engine value -- doing the latter subtracted Ipecac's +40 a
+                -- second time and drove damage negative.
+                base = prevBase + diff
             end
+        end
+        -- The correction is applied as a *change* in offset, never as a flat
+        -- subtraction on every cache, so it can only ever take effect once.
+        if wantDelta ~= prevDelta then
+            base = base - (wantDelta - prevDelta)
+            baseSet.delta = wantDelta
         end
         baseSet.damage = base
 
@@ -965,9 +1000,10 @@ function mod:OnEvaluateCache(player, flag)
             safe(function()
                 Isaac.DebugString("[Zekrom][DMG] target=" .. tostring(target)
                     .. " cur=" .. tostring(cur)
-                    .. " storedBase=" .. tostring(storedBase)
-                    .. " applied=" .. tostring(appliedSet.damage)
+                    .. " prevBase=" .. tostring(prevBase)
+                    .. " prevApplied=" .. tostring(prevApplied)
                     .. " base=" .. tostring(base)
+                    .. " delta=" .. tostring(baseSet.delta)
                     .. " sizeMod=" .. tostring(x)
                     .. " mult=" .. tostring(mult)
                     .. " ss=" .. tostring(ss)
@@ -981,11 +1017,31 @@ function mod:OnEvaluateCache(player, flag)
 
     elseif flag == CacheFlag.CACHE_FIREDELAY then
         local cur = player.MaxFireDelay or 10
-        local storedBase = baseSet.firedelay
-        local base = cacheBase(cur, appliedSet.firedelay, storedBase)
-        -- Ipecac has a x0.33 fire-rate multiplier; remove it once and store
-        -- the corrected base. Tear replacements suppress that penalty too.
-        if safe(function() return player:HasCollectible(149) end) and base ~= storedBase then
+        local prevBase = baseSet.firedelay
+        local prevApplied = appliedSet.firedelay
+        local base
+        if prevBase == nil or prevApplied == nil then
+            base = cur
+            baseSet.fireScale = 1.0
+        else
+            local diff = cur - prevApplied
+            if math.abs(diff) > 30 then
+                base = cur
+                baseSet.fireScale = 1.0
+            else
+                -- Same rule as CACHE_DAMAGE: carry an outside change into the
+                -- base rather than re-applying the Ipecac / Lung factors to a
+                -- value that already had them removed.
+                base = prevBase + diff
+            end
+        end
+        -- Combine both penalties into a single target scale, then apply only
+        -- the *change* in scale. Multiplying on every cache compounded the
+        -- factors whenever something else touched MaxFireDelay.
+        local wantScale = 1.0
+        local hasIpecacFire = safe(function()
+            return player:HasCollectible(ID_IPECAC) end) == true
+        if hasIpecacFire then
             local override = false
             for id in pairs(IPECAC_STAT_OVERRIDES) do
                 if safe(function() return player:HasCollectible(id) end) then
@@ -993,15 +1049,18 @@ function mod:OnEvaluateCache(player, flag)
                     break
                 end
             end
-            if not override then
-                base = base * 0.33
-            end
+            -- Tear replacements suppress Ipecac's x0.33 penalty entirely.
+            if not override then wantScale = wantScale * 0.33 end
         end
         -- Monstro's Lung multiplies tear delay by 4.3 (fire rate x10/43). The
-        -- claw replaces its burst, so undo that penalty once and store the
-        -- corrected base, exactly like the Ipecac correction above.
-        if self:IsLungCoveredByClaw(player) and base ~= storedBase then
-            base = base * (10.0 / 43.0)
+        -- claw replaces its burst, so undo that penalty.
+        if self:IsLungCoveredByClaw(player) then
+            wantScale = wantScale * (10.0 / 43.0)
+        end
+        local prevScale = baseSet.fireScale or 1.0
+        if wantScale ~= prevScale then
+            base = base / prevScale * wantScale
+            baseSet.fireScale = wantScale
         end
         baseSet.firedelay = base
         -- Energy adds a flat fire-rate PANEL correction (+0.14 per point),
