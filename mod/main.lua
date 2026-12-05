@@ -101,6 +101,12 @@ local INITIAL_TEAR_RANGE = 140 -- 3.5 panel range
 local FLOOR_TEAR_RANGE = 260   -- actual claw range floor: 6.5 panel
 local MIN_REACH       = 35 -- +25 hit margin = 60 px (1.5 tiles) final range
 local PICKUP_BATTERY  = 90 -- PickupVariant.PICKUP_LIL_BATTERY (all battery pickups)
+-- Collect animation for batteries / charged keys. The pickup flies to the
+-- owner and shrinks for a few frames instead of vanishing on the spot; the
+-- charge is settled when the animation ends so the swing matches the number.
+local COLLECT_FRAMES = 8
+local COLLECT_PULL   = 0.35
+local COLLECT_SHRINK = 0.8
 local RUNTIME_COSTUME_FIX = false -- body is rendered from the anm2
 local DRAW_ANM2 = "gfx/characters/costume_zekrom.anm2"
 local HAVE_ANIM = {}
@@ -143,6 +149,7 @@ mod.lastSavedEnergy = nil
 mod.lastKnownEnergy = 0
 mod.activeTotalSeen = {}
 mod.bumChargeGuard = {}
+mod.collecting    = {}   -- [ptrHash] = collect animation state
 mod.voltDamage    = {}   -- [controller] = accumulated 4.5 Volt damage
 mod.voltThreshold = {}
 mod.clearRoom     = nil
@@ -2524,6 +2531,106 @@ function mod:OnUseItem(itemId, _, player)
 end
 
 -- ============================================================ pickups / charge
+-- Start the collect animation. The pickup is NOT removed here: it stays alive
+-- and is pulled toward the owner each frame by UpdatePickupCollect, then
+-- removed once the animation ends. Returning true from the collision callback
+-- stops the vanilla pickup, so the values are applied exactly once.
+function mod:StartPickupCollect(pickup, player, kind, value)
+    if not pickup or not player then return false end
+    local ptr = GetPtrHash(pickup)
+    -- A second collision frame while the animation runs must not restart it.
+    if self.collecting[ptr] then return true end
+    self.collecting[ptr] = {
+        pickup = pickup,
+        player = player,
+        kind = kind,
+        value = value,
+        -- Stagger the end frame a little: AddChargeGain ignores a second call
+        -- in the same frame, so two pickups collected together must not settle
+        -- on the same tick or one of them would be silently dropped.
+        untilFrame = ((Game() and Game():GetFrameCount()) or 0)
+            + COLLECT_FRAMES + math.random(0, 2),
+    }
+    safe(function() pickup:PlayPickupSound() end)
+    -- Cover the whole flight plus the settle frame, otherwise the battery bum
+    -- could grab the still-visible pickup and pay out on top of this one.
+    self.bumChargeGuard[cid(player)] = ((Game() and Game():GetFrameCount()) or 0)
+        + COLLECT_FRAMES + 10
+    self:Log("collect start kind=" .. tostring(kind) .. " value=" .. tostring(value))
+    return true
+end
+
+function mod:FinishPickupCollect(state)
+    local player = state.player
+    if not player or not safe(function() return player:Exists() end) then return end
+    if not self:IsZekrom(player) then return end
+    self.bumChargeGuard[cid(player)] = ((Game() and Game():GetFrameCount()) or 0) + 6
+    if state.kind == "key" then
+        -- Charged Key is +1 key and 6 charge units in vanilla; the charge alone
+        -- was granted before, which is why the key went missing.
+        safe(function() player:AddKeys(1) end)
+        self:AddChargeGain(player, state.value, "chargedkey")
+        self:Log("charged key +1 key +" .. tostring(state.value)
+            .. " energy=" .. tostring(self:GetEnergy(player)))
+        return
+    end
+    local beforeEnergy = self:GetEnergy(player)
+    local beforeCharge = getCharge(player, 0)
+    local beforeTotal = self:GetActiveTotal(player, 0)
+    self:AddChargeGain(player, state.value, "battery")
+    local afterEnergy = self:GetEnergy(player)
+    local afterCharge = getCharge(player, 0)
+    local afterTotal = self:GetActiveTotal(player, 0)
+    if afterEnergy == beforeEnergy and afterCharge == beforeCharge
+        and afterTotal == beforeTotal then
+        -- If neither the active nor energy changed, the pickup would be lost;
+        -- force the value into energy.
+        local gain = state.value
+        if self:HasBirthright(player) then gain = gain * 2 end
+        self:AddEnergyRaw(player, gain)
+        afterEnergy = self:GetEnergy(player)
+    end
+    self:Log("battery +" .. tostring(state.value) .. " energy=" .. tostring(beforeEnergy)
+        .. "->" .. tostring(afterEnergy) .. " charge=" .. tostring(beforeCharge)
+        .. "->" .. tostring(afterCharge) .. " cap=" .. tostring(self:GetEnergyCap(player)))
+end
+
+function mod:UpdatePickupCollect()
+    if next(self.collecting) == nil then return end
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    for ptr, state in pairs(self.collecting) do
+        local pickup = state.pickup
+        local player = state.player
+        local pickupAlive = pickup and safe(function() return pickup:Exists() end)
+        local playerAlive = player and safe(function() return player:Exists() end)
+        if not playerAlive then
+            -- Owner gone (death, room change): drop the state without paying out.
+            self.collecting[ptr] = nil
+        elseif frame >= state.untilFrame then
+            self.collecting[ptr] = nil
+            self:FinishPickupCollect(state)
+            if pickupAlive then
+                safe(function() pickup:Remove() end)
+            end
+        elseif pickupAlive then
+            local target = safe(function() return player.Position end)
+            local pos = safe(function() return pickup.Position end)
+            if target and pos then
+                safe(function()
+                    pickup.Position = pos + (target - pos) * COLLECT_PULL
+                end)
+            end
+            safe(function()
+                pickup.SpriteScale = pickup.SpriteScale * COLLECT_SHRINK
+            end)
+        else
+            -- Pickup vanished mid-flight (another mod removed it): still pay out.
+            self.collecting[ptr] = nil
+            self:FinishPickupCollect(state)
+        end
+    end
+end
+
 function mod:OnPrePickupCollision(pickup, collider)
     if self:EndingGuardActive() then return nil end
     if not pickup or not collider then return nil end
@@ -2563,16 +2670,13 @@ function mod:OnPrePickupCollision(pickup, collider)
     end
     if not self:IsZekrom(player) then return nil end
 
-    -- Charged Key (e5.30.4) gives 6 charge/energy.
+    -- Charged Key (e5.30.4): vanilla gives +1 key and 6 charge units. Both are
+    -- granted when the collect animation finishes (see FinishPickupCollect).
     local keyVariant = (PickupVariant and PickupVariant.PICKUP_KEY) or 30
     local chargedSub = (KeySubType and KeySubType.KEY_CHARGED) or 4
     if pickup.Variant == keyVariant and pickup.SubType == chargedSub then
-        if safe(function() return pickup:Exists() end) then
-            self.bumChargeGuard[cid(player)] = ((Game() and Game():GetFrameCount()) or 0) + 6
-            safe(function() pickup:Remove() end)
-            self:AddChargeGain(player, 6, "chargedkey")
-            self:Log("charged key +6 energy=" .. tostring(self:GetEnergy(player)))
-        end
+        if not safe(function() return pickup:Exists() end) then return true end
+        self:StartPickupCollect(pickup, player, "key", 6)
         return true
     end
 
@@ -2586,30 +2690,8 @@ function mod:OnPrePickupCollision(pickup, collider)
     elseif sub == 4 then value = 6
     end
 
-
     if not safe(function() return pickup:Exists() end) then return true end
-    self.bumChargeGuard[cid(player)] = ((Game() and Game():GetFrameCount()) or 0) + 6
-    safe(function() pickup:Remove() end)
-    local beforeEnergy = self:GetEnergy(player)
-    local beforeCharge = getCharge(player, 0)
-    local beforeTotal = self:GetActiveTotal(player, 0)
-    self:AddChargeGain(player, value, "battery")
-    local afterEnergy = self:GetEnergy(player)
-    local afterCharge = getCharge(player, 0)
-    local afterTotal = self:GetActiveTotal(player, 0)
-    if afterEnergy == beforeEnergy and afterCharge == beforeCharge
-        and afterTotal == beforeTotal then
-        -- If neither the active nor energy changed, the pickup would be lost;
-        -- force the value into energy.
-        local gain = value
-        if self:HasBirthright(player) then gain = gain * 2 end
-        self:AddEnergyRaw(player, gain)
-        afterEnergy = self:GetEnergy(player)
-    end
-    self:Log("battery +" .. tostring(value) .. " energy=" .. tostring(beforeEnergy)
-        .. "->" .. tostring(afterEnergy) .. " charge=" .. tostring(beforeCharge)
-        .. "->" .. tostring(afterCharge) .. " cap=" .. tostring(self:GetEnergyCap(player))
-        .. (afterEnergy == beforeEnergy and afterCharge == beforeCharge and " (capped/no-op)" or ""))
+    self:StartPickupCollect(pickup, player, "battery", value)
     return true
 end
 
@@ -3979,6 +4061,7 @@ function mod:OnPostUpdate()
     self:UpdateKnifeDots()
     self:UpdateLingeringClaws()
     self:UpdateJacobWaves()
+    self:UpdatePickupCollect()
     self:TrackBombs()
     local frameNow = safe(function() return game:GetFrameCount() end) or 0
     if frameNow % 60 == 0 then
@@ -4265,6 +4348,7 @@ function mod:OnNewLevel()
     self.boltLadderActive = {}
     self.activeTotalSeen = {}
     self.bumChargeGuard = {}
+    self.collecting = {}
     self.lastChargeGainFrame = {}
     local game = Game()
     if not game then return end
@@ -4348,6 +4432,7 @@ function mod:OnGameStarted(isContinued)
     self.boltLadderActive = {}
     self.activeTotalSeen = {}
     self.bumChargeGuard = {}
+    self.collecting = {}
     self.lastChargeGainFrame = {}
     self.greedWave = nil
     self.initDone = {}
