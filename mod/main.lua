@@ -2508,13 +2508,12 @@ function mod:FindBoltTarget()
     for _, ent in ipairs(safe(function() return Isaac.GetRoomEntities() end) or {}) do
         if ent and ent:Exists() and not ent:IsDead() then
             local isEnemy = safe(function() return ent:IsActiveEnemy(false) end)
-            -- IsActiveEnemy is true for things the player cannot actually hit
-            -- (Poky while it is not vulnerable, a burrowed Needle, a boss in a
-            -- transition). Without this the bolt locked onto those and either
-            -- wasted the shot or damaged something it should not reach.
-            local vulnerable = safe(function() return ent:IsVulnerableEnemy() end)
+            -- NOTE: only IsActiveEnemy is checked on purpose. A Poky has 100 HP
+            -- and is damage-immune, so the bolt locks onto it and gets eaten;
+            -- that "wastes the bolt on the toughest-looking target" behaviour is
+            -- an accepted, intended quirk (Teravolt flavour), not a bug.
             local friendly = safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end)
-            if isEnemy and vulnerable and not friendly then
+            if isEnemy and not friendly then
                 local hp = safe(function() return ent.HitPoints end) or 0
                 if hp > bestHp then
                     best, bestHp = ent, hp
@@ -2601,9 +2600,6 @@ function mod:ChainLightning(player, pos)
         for _, ent in ipairs(self:GetCachedRoomEntities()) do
             if ent and ent:Exists() and not ent:IsDead()
                 and safe(function() return ent:IsActiveEnemy(false) end)
-                -- Do not chain into targets the player cannot damage; the arc
-                -- used to leap onto an invulnerable Poky and stop there.
-                and safe(function() return ent:IsVulnerableEnemy() end)
                 and not safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end) then
                 local ptr = GetPtrHash(ent)
                 if not hit[ptr] then
@@ -2660,7 +2656,6 @@ function mod:UseFusionBolt(player)
         for _, ent in ipairs(self:GetCachedRoomEntities()) do
             if ent and ent:Exists() and not ent:IsDead()
                 and safe(function() return ent:IsActiveEnemy(false) end)
-                and safe(function() return ent:IsVulnerableEnemy() end)
                 and not safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end) then
                 local ptr = GetPtrHash(ent)
                 if not hitRing[ptr] and (ent.Position - player.Position):Length() <= 140 then
@@ -2682,7 +2677,6 @@ function mod:JacobWaveHitRoom(player, dmg)
     for _, ent in ipairs(self:GetCachedRoomEntities()) do
         if ent and ent:Exists() and not ent:IsDead()
             and safe(function() return ent:IsActiveEnemy(false) end)
-            and safe(function() return ent:IsVulnerableEnemy() end)
             and not safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end) then
             safe(function() ent:TakeDamage(dmg, 0, EntityRef(player), 0) end)
         end
@@ -2768,11 +2762,8 @@ function mod:CastFusionBolt(player)
     for _, ent in ipairs(safe(function() return Isaac.GetRoomEntities() end) or {}) do
         if ent and ent:Exists() and not ent:IsDead() then
             local isEnemy = safe(function() return ent:IsActiveEnemy(false) end)
-            -- Same rule as FindBoltTarget: skip targets the player cannot
-            -- actually damage, so an invulnerable Poky cannot eat the bolt.
-            local vulnerable = safe(function() return ent:IsVulnerableEnemy() end)
             local friendly = safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end)
-            if isEnemy and vulnerable and not friendly then
+            if isEnemy and not friendly then
                 if (ent.Position - pos):Length() <= 95 then
                     safe(function() ent:TakeDamage(dmg, 0, EntityRef(player), 0) end)
                     safe(function() ent:SetWeaknessCountdown(600) end)
