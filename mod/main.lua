@@ -1985,7 +1985,10 @@ function mod:MeleeHitVolley(player, claws, origin, enemiesOnly)
         end
     end
 
-    if hasIpecac then
+    -- Grid obstacles (poop, TNT, rocks) are GridEntity, not Entity, so this
+    -- loop is the only place they can be hit. It used to be gated on Ipecac,
+    -- which meant a Zekrom without the item could not break a single poop or
+    -- TNT with the claw at all. The claw itself breaks them now.
     for _, g in ipairs(self:GetCachedGrids()) do
         local off = g.pos - originPos
         local dist = off:Length()
@@ -2002,7 +2005,6 @@ function mod:MeleeHitVolley(player, claws, origin, enemiesOnly)
         if total > 0 then
             safe(function() g.grid:HurtWithSource(total, EntityRef(player)) end)
         end
-    end
     end
 
     end
@@ -2595,22 +2597,39 @@ function mod:UseFusionBolt(player)
     self:CastFusionBolt(player)
 end
 
+-- Whole-room damage for the Jacob's Ladder field. Shared by the opening burst
+-- and the repeating ticks so both use the same target filter.
+function mod:JacobWaveHitRoom(player, dmg)
+    if not player or not dmg or dmg <= 0 then return end
+    for _, ent in ipairs(self:GetCachedRoomEntities()) do
+        if ent and ent:Exists() and not ent:IsDead()
+            and safe(function() return ent:IsActiveEnemy(false) end)
+            and not safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end) then
+            safe(function() ent:TakeDamage(dmg, 0, EntityRef(player), 0) end)
+        end
+    end
+end
+
 function mod:StartJacobWave(player)
     if not player then return end
     local key = cid(player)
     local frame = (Game() and Game():GetFrameCount()) or 0
     if not self.jacobWaves then self.jacobWaves = {} end
+    local atk = player.Damage or 3.5
+    -- Opening burst: 3x ATK to the whole room immediately.
+    self:JacobWaveHitRoom(player, atk * 3.0)
     self.jacobWaves[key] = {
         owner = player,
-        damage = (player.Damage or 3.5) * 1.0,
-        nextTick = frame + 30,
-        untilFrame = frame + 300,
+        damage = atk * 1.0,
+        -- 1x ATK every half second for five seconds.
+        nextTick = frame + 15,
+        untilFrame = frame + 150,
     }
     safe(function()
         Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.SIREN_RING, 0,
             player.Position, Vector.Zero, player)
     end)
-    self:Log("Fusion Jacob wave: 1.0xATK/s for 10s")
+    self:Log("Fusion Jacob wave: burst 3.0xATK, then 1.0xATK/0.5s for 5s")
 end
 
 function mod:UpdateJacobWaves()
@@ -2622,14 +2641,8 @@ function mod:UpdateJacobWaves()
             or safe(function() return owner:IsDead() end) then
             self.jacobWaves[key] = nil
         elseif frame >= wave.nextTick then
-            wave.nextTick = frame + 30
-            for _, ent in ipairs(self:GetCachedRoomEntities()) do
-                if ent and ent:Exists() and not ent:IsDead()
-                    and safe(function() return ent:IsActiveEnemy(false) end)
-                    and not safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end) then
-                    safe(function() ent:TakeDamage(wave.damage, 0, EntityRef(owner), 0) end)
-                end
-            end
+            wave.nextTick = frame + 15
+            self:JacobWaveHitRoom(owner, wave.damage)
         end
     end
 end
