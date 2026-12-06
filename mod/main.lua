@@ -51,6 +51,17 @@ local ID_CURSE_EYE   = 316
 local TRINKET_FOUND_SOUL = 180
 local ID_TAMMYS_HEAD = 38   -- fires a ring of tears on use
 local ID_IT_HURTS    = 560  -- fires a ring of tears when hit
+-- Neptunus (c597). Not attacking fills a charge bar; attacking spends it to
+-- triple the claw's attack rate until the bar runs dry. At 0 charge the claw
+-- fires at its normal rate, so there is no downside.
+local ID_NEPTUNUS = 597
+local NEPTUNE_MAX = 100
+local NEPTUNE_GAIN = NEPTUNE_MAX / 30   -- fill in ~1s (30 logic ticks)
+local NEPTUNE_DRAIN = NEPTUNE_MAX / 30  -- empty in ~1s while attacking
+local NEPTUNE_FIRE_DIVISOR = 3          -- attack rate x3
+-- Attack modes that replace the claw's firing; Neptunus has no effect on them.
+-- (52/118/168/329/678 already live in HasClawOverride.)
+local NEPTUNE_OVERRIDE_IDS = { 68, 114, 229, 316, 394, 579 }
 -- Items / trinket that grant raw INVINCIBILITY (the flashing, cannot-shoot
 -- state) rather than Book of Shadows' shield. The vanilla skin was replaced
 -- with a transparent sheet, which also erased the rainbow tint, so these
@@ -232,9 +243,10 @@ mod.killCount     = {}
 mod.costumeFixed  = {}
 mod.glowFixed     = {}
 mod.invincibleShield = {}  -- [cid] = true while the mod granted the shield
-mod.shieldFx = {}          -- [cid] = EntityEffect used as the shield bubble
+mod.shieldNextFx = {}      -- [cid] = next frame a shield ring may be emitted
 mod.__shieldSourceSeen = {} -- [cid] = last invincibility-source state (diagnostics)
 mod.itHurtsWindow = {}     -- [cid] = last frame It Hurts tears are allowed
+mod.neptuneCharge = {}     -- [cid] = Neptunus charge, 0..NEPTUNE_MAX
 mod.costumeSprites = {}
 mod.bodySprites   = {}
 mod.drawSprites   = {}
@@ -2590,12 +2602,14 @@ end
 -- Grants a Book of Shadows shield while an invincibility item is active, so the
 -- state is visible on Zekrom again. The shield does not stop the claw, so the
 -- "can attack while invincible" behaviour is preserved on purpose.
--- While an invincibility item is active, spawn a visible shield bubble that
--- follows the player. Adding Book of Shadows' CollectibleEffect turned out to
--- produce no visual at all (its bubble is drawn through the player sprite's
--- glow layer, which stays empty because the Zekrom skin is a transparent sheet),
--- so the bubble is spawned as its own effect instead.
-local SHIELD_FX_VARIANT = (EffectVariant and EffectVariant.COLLECTIBLE_TRINITY_SHIELD) or 243
+-- While an invincibility item is active, emit a recurring ring around the
+-- player so the state stays visible. Two earlier attempts produced nothing:
+-- Book of Shadows' CollectibleEffect draws through the (transparent) glow layer,
+-- and EffectVariant.COLLECTIBLE_TRINITY_SHIELD spawned but never rendered.
+-- SIREN_RING is the same effect the Jacob's Ladder field already uses, so its
+-- visibility in this mod is a known quantity.
+local SHIELD_FX_VARIANT = (EffectVariant and EffectVariant.SIREN_RING) or 164
+local SHIELD_FX_INTERVAL = 15   -- logic ticks between rings (0.5s)
 
 function mod:UpdateInvincibleShield(player)
     local key = cid(player)
@@ -2609,33 +2623,29 @@ function mod:UpdateInvincibleShield(player)
                 .. " inv=" .. tostring(safe(function() return player:HasInvincibility() end))
                 .. " cd=" .. tostring(safe(function() return player:GetDamageCooldown() end))
                 .. " has298=" .. tostring(safe(function()
-                    return player:GetEffects():HasCollectibleEffect(298) end))
-                .. " fx=" .. tostring(self.shieldFx[key] ~= nil))
+                    return player:GetEffects():HasCollectibleEffect(298) end)))
         end)
     end
-    local fx = self.shieldFx[key]
-    if fx and safe(function() return fx:Exists() end) ~= true then
-        fx = nil
-        self.shieldFx[key] = nil
+    if not source then
+        self.shieldNextFx[key] = nil
+        return
     end
-    if source then
-        if not fx then
-            fx = safe(function()
-                return Isaac.Spawn(EntityType.ENTITY_EFFECT, SHIELD_FX_VARIANT, 0,
-                    player.Position, Vector.Zero, player)
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    if frame < (self.shieldNextFx[key] or 0) then return end
+    self.shieldNextFx[key] = frame + SHIELD_FX_INTERVAL
+    local fx = safe(function()
+        return Isaac.Spawn(EntityType.ENTITY_EFFECT, SHIELD_FX_VARIANT, 0,
+            player.Position, Vector.Zero, player)
+    end)
+    if fx then
+        safe(function() fx.Position = player.Position end)
+        if not self.__shieldSpawnLogged then
+            self.__shieldSpawnLogged = true
+            safe(function()
+                Isaac.DebugString("[Zekrom][SHIELD] ring spawned variant="
+                    .. tostring(SHIELD_FX_VARIANT))
             end)
-            if fx then
-                self.shieldFx[key] = fx
-                self:Log("invincibility shield effect spawned")
-            end
-        else
-            -- Keep it centred on the player in case the effect does not follow
-            -- its spawner on its own.
-            safe(function() fx.Position = player.Position end)
         end
-    elseif fx then
-        safe(function() fx:Remove() end)
-        self.shieldFx[key] = nil
     end
 end
 
@@ -3964,6 +3974,60 @@ function mod:HasAntiGravity(player)
     return player and safe(function() return player:HasCollectible(222) end) == true
 end
 
+-- Attack modes that replace the claw's firing: Neptunus does nothing here.
+function mod:HasNeptuneOverride(player)
+    if not player then return true end
+    if self:HasClawOverride(player) then return true end
+    for _, id in ipairs(NEPTUNE_OVERRIDE_IDS) do
+        if safe(function() return player:HasCollectible(id) end) == true then
+            return true
+        end
+    end
+    return false
+end
+
+-- True while the claw is actively attacking this frame. The crosshair fires on
+-- its own, so it counts as attacking even without holding the button.
+function mod:IsClawAttacking(player)
+    if not player then return false end
+    if self:IsShootHeld(player) then return true end
+    return self:HasCrosshair(player) and self:GetCrosshairDir(player) ~= nil
+end
+
+-- Fills / drains the Neptunus charge bar. Called once per player per update.
+-- The vanilla item keeps its own charge bar running; this mirror only exists so
+-- the claw can read it, since the claw is not a tear and the engine's fire-rate
+-- bonus never reaches it.
+function mod:UpdateNeptune(player)
+    if not player or not self:IsZekrom(player) then return end
+    local key = cid(player)
+    if safe(function() return player:HasCollectible(ID_NEPTUNUS) end) ~= true
+        or self:HasNeptuneOverride(player) then
+        self.neptuneCharge[key] = nil
+        return
+    end
+    local charge = self.neptuneCharge[key] or 0
+    if self:IsClawAttacking(player) then
+        -- Attacking always drains, even at 0, so holding the button can never
+        -- refill the bar.
+        charge = math.max(0, charge - NEPTUNE_DRAIN)
+    else
+        charge = math.min(NEPTUNE_MAX, charge + NEPTUNE_GAIN)
+    end
+    self.neptuneCharge[key] = charge
+end
+
+-- Attack delay for the claw, shortened while Neptunus has charge left.
+function mod:GetClawAttackDelay(player)
+    local key = cid(player)
+    local delay = math.max(1, math.floor(player.MaxFireDelay or 10))
+    local charge = self.neptuneCharge[key] or 0
+    if charge > 0 then
+        delay = math.max(1, math.floor(delay / NEPTUNE_FIRE_DIVISOR))
+    end
+    return delay
+end
+
 function mod:HasCrosshair(player)
     return player and safe(function() return player:HasCollectible(394) end) == true
 end
@@ -4063,7 +4127,7 @@ function mod:UpdateNormalClaw(player, forcedDir, forcedMult)
     self:TryEyeTumor(player)
     self:FireFoundSoulClaws(player, dir, count, false, damageMult)
     if not forcedMult then
-        self.clawNextFire[key] = frame + math.max(1, math.floor(player.MaxFireDelay or 10))
+        self.clawNextFire[key] = frame + self:GetClawAttackDelay(player)
     end
 end
 
@@ -4456,6 +4520,7 @@ function mod:OnPostUpdate()
             self:UpdateMomKnifeState(p)
             self:UpdateBoltRoom(p)
             self:UpdateInvincibleShield(p)
+            self:UpdateNeptune(p)
             if not self:UpdateCurseEye(p) then
                 if not self:UpdateChocolateMilk(p) then
                     self:UpdateNormalClaw(p)
@@ -4726,8 +4791,9 @@ function mod:ResetLevelVisualState(player)
     -- the per-layer spritesheet replacement; force it to be applied again.
     self.glowFixed[key] = nil
     self.invincibleShield[key] = nil
-    self.shieldFx[key] = nil
+    self.shieldNextFx[key] = nil
     self.itHurtsWindow[key] = nil
+    self.neptuneCharge[key] = nil
     self.mawCharge[key] = nil
     self.pendingOneShotCharge[key] = nil
     self.momKnifeMode[key] = nil
@@ -4890,8 +4956,9 @@ function mod:OnGameStarted(isContinued)
     self.costumeFixed = {}
     self.glowFixed = {}
     self.invincibleShield = {}
-    self.shieldFx = {}
+    self.shieldNextFx = {}
     self.itHurtsWindow = {}
+    self.neptuneCharge = {}
     self.costumeSprites = {}
     self.bodySprites = {}
     self.drawSprites = {}
