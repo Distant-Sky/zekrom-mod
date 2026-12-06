@@ -2602,13 +2602,16 @@ end
 
 -- Shield rendering. The vanilla player anm2 has an empty "glow" layer (all 39
 -- animations are self-closing <LayerAnimation/> stubs with no frames), so the
--- invincibility bubble cannot be lifted from the player sprite. Instead the
--- Trinity Shield effect sheet was extracted into its own anm2 and is drawn
--- manually on top of the player while an invincibility item is active.
+-- invincibility bubble cannot be lifted from the player sprite.
+-- The Bishop Shield sheet is used instead: its centre is translucent and its
+-- ring carries the energy, i.e. a bubble that encloses the body -- unlike the
+-- Trinity Shield sheet, which is an opaque four-way spinning shield.
 local SHIELD_ANM2 = "gfx/effects/zekrom_shield.anm2"
 local SHIELD_ANIM = "Rotation"
-local SHIELD_FRAMES = 4
+local SHIELD_FRAMES = 7
 local SHIELD_TICKS_PER_FRAME = 3
+-- The player's Position is at the feet; lift the bubble so it encloses the body.
+local SHIELD_Y_OFFSET = -16
 
 function mod:EnsureShieldSprite(key)
     if self.shieldSprites[key] then return self.shieldSprites[key] end
@@ -2645,7 +2648,9 @@ function mod:RenderShield(player)
     local sc = safe(function() return math.abs(player.SpriteScale.X) end) or 1.15
     if sc < 0.5 then sc = 0.5 elseif sc > 2.5 then sc = 2.5 end
     safe(function() spr.Scale = Vector(sc, sc) end)
-    local pos = safe(function() return Isaac.WorldToScreen(player.Position) end)
+    local pos = safe(function()
+        return Isaac.WorldToScreen(player.Position + Vector(0, SHIELD_Y_OFFSET))
+    end)
     if not pos then return end
     safe(function() spr:Render(pos, Vector.Zero, Vector.Zero) end)
 end
