@@ -603,18 +603,24 @@ function mod:TrackSize(player)
     -- Pick the axis that moved, and whether it moved up or down.
     local useSM = adSM >= adSS
     local delta = useSM and dSM or dSS
-    -- Big Mushroom c625 doubles SizeMulti in a single tick. The old code gave
-    -- any change exactly +-1, so a 1 -> 2 jump moved sizeMod by one while the
-    -- baseline jumped by the full amount; repeating that on a couple of size
-    -- items walked the counter straight to its clamp and the damage multiplier
-    -- (6 + x) / 6 collapsed -- a damage item made ATK go DOWN. Scale steep
-    -- changes by how far they actually moved so the counter tracks size, while
-    -- keeping ordinary one-shot size items at exactly +-1.
-    local step = 1
-    if math.abs(delta) >= 0.25 then
-        step = math.max(1, math.floor(math.abs(delta) / 0.25 + 0.5))
-        step = math.min(step, 4)
+    local prev = useSM and lsm or lss
+    -- SizeMulti is multiplicative: Big Mushroom c625 takes it 1 -> 2, i.e. a
+    -- doubling, not "one step". The old code gave any change exactly +-1, so the
+    -- baseline moved the full distance while the counter advanced by one, and
+    -- the damage multiplier (6 + x) / 6 never caught up -- a damage item left
+    -- ATK lower than before. Derive the step from the ratio instead of the raw
+    -- difference so a doubling is worth log2(2) / 0.25 = 4 steps regardless of
+    -- what the absolute size was.
+    local step
+    if prev > 0.001 and math.abs(delta) >= 0.25 then
+        -- Ratio of the larger to the smaller so shrinking scales symmetrically.
+        local after = math.abs(prev + delta)
+        local ratio = math.max(prev, after) / math.max(0.001, math.min(prev, after))
+        step = math.floor(math.log(ratio) / math.log(1.185) + 0.5)
+    else
+        step = 1
     end
+    step = math.max(1, math.min(step, 6))
     local x = (self.sizeMod[key] or 1) + (delta > 0 and step or -step)
     self.sizeMod[key] = math.max(-5, math.min(20, x))
     self.sizeValue[key] = ss
@@ -1004,7 +1010,16 @@ function mod:OnEvaluateCache(player, flag)
                 -- only the +2 is added, once per fresh base.
                 if base ~= storedBase then base = base + 2.0 end
             elseif base >= 35 then
-                base = base - 40.0 + 2.0
+                -- The engine reports Ipecac's raw +40 on top of everything else,
+                -- so undo it and credit the +2 the mod actually allows. The
+                -- >= 35 test is what makes this idempotent, but it also used to
+                -- be a cliff: a base landing in [35, 40) satisfied the test
+                -- without actually containing the full +40, and
+                -- base - 40 + 2 then collapsed toward zero. Only subtract when
+                -- the reported value really is +40 over a sane base.
+                if base >= 40 then
+                    base = base - 40.0 + 2.0
+                end
             end
         end
         baseSet.damage = base
