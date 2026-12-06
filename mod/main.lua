@@ -597,21 +597,31 @@ function mod:TrackSize(player)
 
     local dSM = sm - lsm
     local dSS = ss - lss
-    if math.abs(dSM) >= 0.005 or math.abs(dSS) >= 0.005 then
-        local up
-        if math.abs(dSM) >= math.abs(dSS) then
-            up = dSM > 0
-        else
-            up = dSS > 0
-        end
-        local x = (self.sizeMod[key] or 1) + (up and 1 or -1)
-        self.sizeMod[key] = math.max(-5, math.min(20, x))
-        self.sizeValue[key] = ss
-        self.lastSize[key] = sm
-        self.lastSpriteScale[key] = ss
-        safe(function() player:AddCacheFlags(CacheFlag.CACHE_DAMAGE) end)
-        safe(function() player:EvaluateItems() end)
+    local adSM, adSS = math.abs(dSM), math.abs(dSS)
+    if adSM < 0.005 and adSS < 0.005 then return end
+
+    -- Pick the axis that moved, and whether it moved up or down.
+    local useSM = adSM >= adSS
+    local delta = useSM and dSM or dSS
+    -- Big Mushroom c625 doubles SizeMulti in a single tick. The old code gave
+    -- any change exactly +-1, so a 1 -> 2 jump moved sizeMod by one while the
+    -- baseline jumped by the full amount; repeating that on a couple of size
+    -- items walked the counter straight to its clamp and the damage multiplier
+    -- (6 + x) / 6 collapsed -- a damage item made ATK go DOWN. Scale steep
+    -- changes by how far they actually moved so the counter tracks size, while
+    -- keeping ordinary one-shot size items at exactly +-1.
+    local step = 1
+    if math.abs(delta) >= 0.25 then
+        step = math.max(1, math.floor(math.abs(delta) / 0.25 + 0.5))
+        step = math.min(step, 4)
     end
+    local x = (self.sizeMod[key] or 1) + (delta > 0 and step or -step)
+    self.sizeMod[key] = math.max(-5, math.min(20, x))
+    self.sizeValue[key] = ss
+    self.lastSize[key] = sm
+    self.lastSpriteScale[key] = ss
+    safe(function() player:AddCacheFlags(CacheFlag.CACHE_DAMAGE) end)
+    safe(function() player:EvaluateItems() end)
 end
 
 function mod:HasBirthright(player)
@@ -4098,8 +4108,12 @@ end
 function mod:GetCrosshairDir(player)
     if not self:HasCrosshair(player) then return nil end
 
-    -- Marked's actual crosshair is an EffectVariant.TARGET entity. On controller
-    -- this is the authoritative aim point; the mouse is only the fallback.
+    -- Marked's crosshair is an EffectVariant.TARGET entity, and it is the only
+    -- valid aim source while the item is held. The mouse used to be a fallback,
+    -- but that made the claw fire before the crosshair marker had spawned (and
+    -- keep firing when Marked's marker was temporarily absent), so the player
+    -- could never tell where the attack would go. Returning nil here means "no
+    -- aim yet"; every caller already treats nil as "do not attack".
     local targetVariant = (EffectVariant and EffectVariant.TARGET) or 30
     for _, ent in ipairs(self:GetCachedRoomEntities()) do
         if ent and ent:Exists() and ent.Type == EntityType.ENTITY_EFFECT
@@ -4113,13 +4127,7 @@ function mod:GetCrosshairDir(player)
         end
     end
 
-    local mouse = safe(function() return Input.GetMousePosition(true) end)
-    if not mouse then return nil end
-    local d = mouse - player.Position
-    if d:Length() < 0.01 then return nil end
-    d = d:Normalized()
-    if self:IsMirrorWorld() then d = Vector(-d.X, d.Y) end
-    return d
+    return nil
 end
 
 function mod:UpdateNormalClaw(player, forcedDir, forcedMult)
@@ -4129,8 +4137,17 @@ function mod:UpdateNormalClaw(player, forcedDir, forcedMult)
     if safe(function() return player:IsDead() end) then return end
     if self:IsFeared(player) then return end
     local dir = forcedDir
-    if not dir then dir = self:GetCrosshairDir(player) end
-    if not dir then dir = self:GetShootVector(player) end
+    -- While Marked is held the claw must wait for the crosshair marker: falling
+    -- back to GetShootVector here fired the claw before the target effect had
+    -- spawned, which is exactly the "attacks before the marker appears" bug.
+    if not dir then
+        if self:HasCrosshair(player) then
+            dir = self:GetCrosshairDir(player)
+            if not dir then return end
+        else
+            dir = self:GetShootVector(player)
+        end
+    end
     if not dir then return end
 
     local frame = (Game() and Game():GetFrameCount()) or 0
@@ -4289,8 +4306,16 @@ function mod:UpdateMomKnifeClaw(player, forcedDir, forcedMult)
     if safe(function() return player:IsDead() end) then return end
     if self:IsFeared(player) then return end
     local dir = forcedDir
-    if not dir then dir = self:GetCrosshairDir(player) end
-    if not dir then dir = self:GetShootVector(player) end
+    -- Same rule as UpdateNormalClaw: with Marked equipped, wait for the crosshair
+    -- marker instead of falling back to the raw shoot vector.
+    if not dir then
+        if self:HasCrosshair(player) then
+            dir = self:GetCrosshairDir(player)
+            if not dir then return end
+        else
+            dir = self:GetShootVector(player)
+        end
+    end
     if not dir then return end
     local frame = (Game() and Game():GetFrameCount()) or 0
     if not forcedMult and frame < (self.clawNextFire[key] or 0) then return end
