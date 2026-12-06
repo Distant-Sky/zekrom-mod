@@ -244,6 +244,7 @@ mod.costumeFixed  = {}
 mod.glowFixed     = {}
 mod.invincibleShield = {}  -- [cid] = true while the mod granted the shield
 mod.shieldNextFx = {}      -- [cid] = next frame a shield ring may be emitted
+mod.shieldSprites = {}     -- [cid] = Sprite used to draw the shield bubble
 mod.__shieldSourceSeen = {} -- [cid] = last invincibility-source state (diagnostics)
 mod.itHurtsWindow = {}     -- [cid] = last frame It Hurts tears are allowed
 mod.neptuneCharge = {}     -- [cid] = Neptunus charge, 0..NEPTUNE_MAX
@@ -2599,23 +2600,60 @@ function mod:HasInvincibilitySource(player)
     return false
 end
 
--- Grants a Book of Shadows shield while an invincibility item is active, so the
--- state is visible on Zekrom again. The shield does not stop the claw, so the
--- "can attack while invincible" behaviour is preserved on purpose.
--- While an invincibility item is active, emit a recurring ring around the
--- player so the state stays visible. Two earlier attempts produced nothing:
--- Book of Shadows' CollectibleEffect draws through the (transparent) glow layer,
--- and EffectVariant.COLLECTIBLE_TRINITY_SHIELD spawned but never rendered.
--- SIREN_RING is the same effect the Jacob's Ladder field already uses, so its
--- visibility in this mod is a known quantity.
-local SHIELD_FX_VARIANT = (EffectVariant and EffectVariant.SIREN_RING) or 164
-local SHIELD_FX_INTERVAL = 15   -- logic ticks between rings (0.5s)
+-- Shield rendering. The vanilla player anm2 has an empty "glow" layer (all 39
+-- animations are self-closing <LayerAnimation/> stubs with no frames), so the
+-- invincibility bubble cannot be lifted from the player sprite. Instead the
+-- Trinity Shield effect sheet was extracted into its own anm2 and is drawn
+-- manually on top of the player while an invincibility item is active.
+local SHIELD_ANM2 = "gfx/effects/zekrom_shield.anm2"
+local SHIELD_ANIM = "Rotation"
+local SHIELD_FRAMES = 4
+local SHIELD_TICKS_PER_FRAME = 3
+
+function mod:EnsureShieldSprite(key)
+    if self.shieldSprites[key] then return self.shieldSprites[key] end
+    local spr = safe(function() return Sprite() end)
+    if not spr then return nil end
+    safe(function() spr:Load(SHIELD_ANM2, true) end)
+    if safe(function() return spr:IsLoaded() end) ~= true then
+        if not self.__shieldLoadWarned then
+            self.__shieldLoadWarned = true
+            safe(function()
+                Isaac.DebugString("[Zekrom][SHIELD] failed to load " .. SHIELD_ANM2)
+            end)
+        end
+        return nil
+    end
+    self.shieldSprites[key] = spr
+    safe(function()
+        Isaac.DebugString("[Zekrom][SHIELD] sprite loaded " .. SHIELD_ANM2)
+    end)
+    return spr
+end
+
+-- Draw the shield bubble. Called from the player render callback so it follows
+-- the body exactly.
+function mod:RenderShield(player)
+    if not player or not self:IsZekrom(player) then return end
+    if not self:HasInvincibilitySource(player) then return end
+    local key = cid(player)
+    local spr = self:EnsureShieldSprite(key)
+    if not spr then return end
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    local f = math.floor(frame / SHIELD_TICKS_PER_FRAME) % SHIELD_FRAMES
+    safe(function() spr:SetFrame(SHIELD_ANIM, f) end)
+    local sc = safe(function() return math.abs(player.SpriteScale.X) end) or 1.15
+    if sc < 0.5 then sc = 0.5 elseif sc > 2.5 then sc = 2.5 end
+    safe(function() spr.Scale = Vector(sc, sc) end)
+    local pos = safe(function() return Isaac.WorldToScreen(player.Position) end)
+    if not pos then return end
+    safe(function() spr:Render(pos, Vector.Zero, Vector.Zero) end)
+end
 
 function mod:UpdateInvincibleShield(player)
+    -- Diagnostics only; the visual is drawn by RenderShield.
     local key = cid(player)
     local source = self:HasInvincibilitySource(player)
-    -- Breadcrumb on state change only, so a failed detection is diagnosable
-    -- without flooding the log.
     if source ~= self.__shieldSourceSeen[key] then
         self.__shieldSourceSeen[key] = source
         safe(function()
@@ -2625,27 +2663,6 @@ function mod:UpdateInvincibleShield(player)
                 .. " has298=" .. tostring(safe(function()
                     return player:GetEffects():HasCollectibleEffect(298) end)))
         end)
-    end
-    if not source then
-        self.shieldNextFx[key] = nil
-        return
-    end
-    local frame = (Game() and Game():GetFrameCount()) or 0
-    if frame < (self.shieldNextFx[key] or 0) then return end
-    self.shieldNextFx[key] = frame + SHIELD_FX_INTERVAL
-    local fx = safe(function()
-        return Isaac.Spawn(EntityType.ENTITY_EFFECT, SHIELD_FX_VARIANT, 0,
-            player.Position, Vector.Zero, player)
-    end)
-    if fx then
-        safe(function() fx.Position = player.Position end)
-        if not self.__shieldSpawnLogged then
-            self.__shieldSpawnLogged = true
-            safe(function()
-                Isaac.DebugString("[Zekrom][SHIELD] ring spawned variant="
-                    .. tostring(SHIELD_FX_VARIANT))
-            end)
-        end
     end
 end
 
@@ -4792,6 +4809,7 @@ function mod:ResetLevelVisualState(player)
     self.glowFixed[key] = nil
     self.invincibleShield[key] = nil
     self.shieldNextFx[key] = nil
+    self.shieldSprites[key] = nil
     self.itHurtsWindow[key] = nil
     self.neptuneCharge[key] = nil
     self.mawCharge[key] = nil
@@ -4957,6 +4975,7 @@ function mod:OnGameStarted(isContinued)
     self.glowFixed = {}
     self.invincibleShield = {}
     self.shieldNextFx = {}
+    self.shieldSprites = {}
     self.itHurtsWindow = {}
     self.neptuneCharge = {}
     self.costumeSprites = {}
@@ -5045,6 +5064,7 @@ function mod:OnPlayerRender(player, offset)
     end
 
     self:DrawBody(player)
+    self:RenderShield(player)
 
     -- Mirror world: never flip the character sprite, no extra reflection copy.
     local mirror = self:IsMirrorWorld()
