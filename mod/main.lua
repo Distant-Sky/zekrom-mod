@@ -4020,6 +4020,18 @@ end
 -- The vanilla item keeps its own charge bar running; this mirror only exists so
 -- the claw can read it, since the claw is not a tear and the engine's fire-rate
 -- bonus never reaches it.
+-- True only for the invincibility states that forbid attacking (Unicorn Stump,
+-- GameKid, ...). Book of Shadows' shield is explicitly NOT one of them: it lets
+-- the player keep attacking, so Neptunus must keep working there.
+function mod:IsNoAttackInvincibility(player)
+    local effects = safe(function() return player:GetEffects() end)
+    if not effects then return false end
+    if safe(function() return effects:HasCollectibleEffect(SHIELD_EFFECT_ID) end) == true then
+        return false
+    end
+    return self:HasInvincibilitySource(player)
+end
+
 function mod:UpdateNeptune(player)
     if not player or not self:IsZekrom(player) then return end
     local key = cid(player)
@@ -4028,6 +4040,10 @@ function mod:UpdateNeptune(player)
         self.neptuneCharge[key] = nil
         return
     end
+    -- While a cannot-attack invincibility is up the bar is left untouched, so it
+    -- stays exactly where it was instead of draining on attacks that do not get
+    -- the Neptunus rate boost anyway.
+    if self:IsNoAttackInvincibility(player) then return end
     local charge = self.neptuneCharge[key] or 0
     if self:IsClawAttacking(player) then
         -- Attacking always drains, even at 0, so holding the button can never
@@ -4039,10 +4055,13 @@ function mod:UpdateNeptune(player)
     self.neptuneCharge[key] = charge
 end
 
--- Attack delay for the claw, shortened while Neptunus has charge left.
+-- Attack delay for the claw, shortened while Neptunus has charge left. The boost
+-- is skipped during cannot-attack invincibility (plain fire rate there) but
+-- still applies under a Book of Shadows shield.
 function mod:GetClawAttackDelay(player)
     local key = cid(player)
     local delay = math.max(1, math.floor(player.MaxFireDelay or 10))
+    if self:IsNoAttackInvincibility(player) then return delay end
     local charge = self.neptuneCharge[key] or 0
     if charge > 0 then
         delay = math.max(1, math.floor(delay / NEPTUNE_FIRE_DIVISOR))
