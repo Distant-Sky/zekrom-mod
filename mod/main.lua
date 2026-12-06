@@ -49,6 +49,8 @@ local ID_TRISAGION   = 533
 local ID_EYE_TUMOR   = 558
 local ID_CURSE_EYE   = 316
 local TRINKET_FOUND_SOUL = 180
+local ID_TAMMYS_HEAD = 38   -- fires a ring of tears on use
+local ID_IT_HURTS    = 560  -- fires a ring of tears when hit
 -- Items / trinket that grant raw INVINCIBILITY (the flashing, cannot-shoot
 -- state) rather than Book of Shadows' shield. The vanilla skin was replaced
 -- with a transparent sheet, which also erased the rainbow tint, so these
@@ -230,6 +232,7 @@ mod.killCount     = {}
 mod.costumeFixed  = {}
 mod.glowFixed     = {}
 mod.invincibleShield = {}  -- [cid] = true while the mod granted the shield
+mod.itHurtsWindow = {}     -- [cid] = last frame It Hurts tears are allowed
 mod.costumeSprites = {}
 mod.bodySprites   = {}
 mod.drawSprites   = {}
@@ -2477,6 +2480,14 @@ function mod:OnFireTear(tear)
         end
     end
     if not self:IsZekrom(player) then return end
+    -- It Hurts (c560) fires a ring of tears when the player is hit. Those are a
+    -- real attack rather than the suppressed native tear stream, so let them
+    -- through for a couple of frames after the hit.
+    if safe(function() return player:HasCollectible(ID_IT_HURTS) end) == true then
+        local untilFrame = self.itHurtsWindow[cid(player)]
+        local frameNow = (Game() and Game():GetFrameCount()) or 0
+        if untilFrame and frameNow <= untilFrame then return end
+    end
     -- On-hit proc tears are the claw's own projectiles; never suppress them.
     if ONHIT_TEAR_VARIANTS[safe(function() return tear.Variant end)] then return end
     -- With native attack overrides, let the game's own projectiles through.
@@ -2827,6 +2838,35 @@ function mod:OnUseCard(card, player)
     self:Log("Reverse Hanged Man buff 30s")
 end
 
+-- Tammy's Head normally fires a ring of tears. The claw replaces tears on
+-- Zekrom, so it releases a ring of claw swipes instead. The vanilla tears are
+-- still spawned by the game and removed by OnFireTear, so nothing has to be
+-- suppressed here.
+function mod:FireClawRing(player, count)
+    if not player then return end
+    count = count or 10
+    if safe(function() return player:IsDead() end) then return end
+    if self:IsFeared(player) then return end
+    local reach = self:GetReach(player)
+    local baseDmg = self:GetClawBaseDamage(player)
+    self:PlayClawSound()
+    local claws = {}
+    for i = 1, count do
+        local a = (i - 1) / count * math.pi * 2
+        local d = Vector(math.cos(a), math.sin(a))
+        -- Only the first swipe carries the Maw ring, same as a normal volley.
+        self:DoSwing(player, d, nil, true, i > 1)
+        claws[i] = {
+            dir = d, reach = reach, damage = baseDmg,
+            procs = self:RollClawProcs(player), spawned = {}, hit = false,
+            hitTargets = self:HasAntiGravity(player) and {} or nil,
+        }
+    end
+    self:MeleeHitVolley(player, claws)
+    self:FinalizeVolleyDeadEye(player, claws)
+    self:Log("Tammy's Head: claw ring count=" .. tostring(count))
+end
+
 function mod:OnUseItem(itemId, _, player)
     if self:EndingGuardActive() then return end
     if itemId == 127 then
@@ -2834,6 +2874,12 @@ function mod:OnUseItem(itemId, _, player)
         self:Log("forget-me-now used: schedule reset")
     end
     if not player or not self:IsZekrom(player) then return nil end
+    -- Tammy's Head: release a ring of claws. The game still spawns its ring of
+    -- tears; OnFireTear removes those, so only the claw ring is visible.
+    if itemId == ID_TAMMYS_HEAD then
+        self:FireClawRing(player, 10)
+        return nil
+    end
     if not boltId then self:ResolveTypes() end
     if not boltId or itemId ~= boltId then return nil end
     self:UseFusionBolt(player)
@@ -3283,6 +3329,14 @@ function mod:OnEntityTakeDmg(ent, amount, flags, source, countdown)
         and safe(function() return victim:HasCollectible(156) end) then
         -- Nun's Habit: taking damage grants 1 charge; full active -> 1 energy.
         self:AddChargeToSlot(victim, 0, 1)
+    end
+    -- It Hurts (c560): remember the hit so its ring of tears is let through by
+    -- OnFireTear. The window is deliberately tiny so ordinary attack tears are
+    -- still suppressed.
+    if victim and self:IsZekrom(victim)
+        and safe(function() return victim:HasCollectible(ID_IT_HURTS) end) == true then
+        local hurtFrame = (Game() and Game():GetFrameCount()) or 0
+        self.itHurtsWindow[cid(victim)] = hurtFrame + 3
     end
     if not safe(function() return ent:IsActiveEnemy(false) end) then return nil end
     local src = safe(function() return source and source.Entity end)
@@ -4634,6 +4688,7 @@ function mod:ResetLevelVisualState(player)
     -- the per-layer spritesheet replacement; force it to be applied again.
     self.glowFixed[key] = nil
     self.invincibleShield[key] = nil
+    self.itHurtsWindow[key] = nil
     self.mawCharge[key] = nil
     self.pendingOneShotCharge[key] = nil
     self.momKnifeMode[key] = nil
@@ -4796,6 +4851,7 @@ function mod:OnGameStarted(isContinued)
     self.costumeFixed = {}
     self.glowFixed = {}
     self.invincibleShield = {}
+    self.itHurtsWindow = {}
     self.costumeSprites = {}
     self.bodySprites = {}
     self.drawSprites = {}
