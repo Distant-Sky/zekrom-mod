@@ -5584,6 +5584,141 @@ do
     end
 end
 
+-- ============================================================ EID compatibility
+-- The tables below are generated from EID_翻译表格.xlsx by tools/make_eid_lua.py.
+-- Only the "reviewed" table is registered; entries above the reviewed id are
+-- kept in the PENDING table so they are easy to promote later.
+-- Generated from the EID worksheet by tools/make_eid_lua.py.
+-- Do not edit by hand; edit EID_翻译表格.xlsx and regenerate.
+
+-- Reviewed by the user (id <= 299). These are applied.
+local EID_Zekrom_Descriptions = {
+    [3] = { h = "rep", t = "{{Player}} 被黑龙爪击覆盖" },
+    [5] = { h = "add", t = "{{Player}} 被黑龙爪击覆盖，但属性加成保留" },
+    [12] = { h = "add", t = "{{Player}} 体型会影响黑龙的{{Damage}} 攻击修正" },
+    [20] = { h = "rep", t = "{{Player}} 对黑龙没有效果" },
+    [38] = { h = "add", t = "{{Player}} 黑龙会释放一圈爪击" },
+    [48] = { h = "rep", t = "{{Player}} 对黑龙没有效果" },
+    [52] = { h = "add", t = "{{Player}} 覆盖黑龙爪击" },
+    [60] = { h = "rep", t = "{{Player}} 对黑龙没有效果" },
+    [63] = { h = "add", t = "{{Player}} 电能上限+4" },
+    [68] = { h = "add", t = "{{Player}} 激光被爪击取代#爪击击碎敌方泪弹时伤害翻倍。" },
+    [71] = { h = "add", t = "{{Player}} 体型会影响黑龙的{{Damage}} 攻击修正" },
+    [77] = { h = "add", t = "{{Player}} 黑龙在无敌期间可以释放爪击" },
+    [82] = { h = "rep", t = "↑ {{Speed}} 移速+0.3" },
+    [93] = { h = "add", t = "{{Player}} 黑龙在无敌期间可以释放爪击" },
+    [114] = { h = "rep", t = "{{Player}} 爪击会持续造成普通爪击的50%伤害，共计5次" },
+    [115] = { h = "rep", t = "↑ {{Tears}} 射速+0.5" },
+    [116] = { h = "add", t = "{{Player}} 电能上限+4" },
+    [118] = { h = "add", t = "{{Player}} 爪击被硫磺火覆盖" },
+    [132] = { h = "rep", t = "{{Player}} 被黑龙爪击覆盖" },
+    [149] = { h = "rep", t = "{{Player}} {{Damage}} 攻击力加成由 +40 降为 +2#移除 {{Tears}} 射速惩罚。#{{Warning}} 爪击命中会引发爆炸。" },
+    [159] = { h = "rep", t = "{{Player}} 对黑龙没有效果" },
+    [168] = { h = "add", t = "{{Player}} 覆盖黑龙爪击" },
+    [213] = { h = "rep", t = "{{Player}} 爪击可摧毁敌方泪弹。" },
+    [221] = { h = "rep", t = "{{Player}} 被黑龙爪击覆盖" },
+    [222] = { h = "add", t = "{{Player}} 爪击会在原地留下持续一段时间的伤害区域。" },
+    [229] = { h = "rep", t = "{{Player}} 被黑龙爪击覆盖" },
+    [261] = { h = "add", t = "{{Player}} ↑ {{Damage}} 爪击造成3x伤害" },
+    [298] = { h = "add", t = "{{Player}} 黑龙在无敌期间可以释放爪击" },
+    [299] = { h = "add", t = "{{Player}} 黑龙在无敌期间可以释放爪击" },
+}
+
+-- Not reviewed yet (id > 299); left here so they are easy
+-- to promote once confirmed. NOT registered.
+local EID_Zekrom_Descriptions_PENDING = {
+    [305] = { h = "add", t = "黑龙：爪击必定使目标中毒。" },
+    [316] = { h = "rep", t = "{{Player}} 爪击改为蓄力释放，蓄满后连续挥击。" },
+    [319] = { h = "add", t = "黑龙：爪击有概率追加一次该隐之眼攻击。" },
+    [327] = { h = "add", t = "黑龙：持有底片/宝丽来时，结局宝箱不触发结局保护。" },
+    [328] = { h = "add", t = "黑龙：持有底片/宝丽来时，结局宝箱不触发结局保护。" },
+    [329] = { h = "rep", t = "{{Player}} 攻击方式改为原版悬浮泪弹，爪击不再生效。" },
+    [330] = { h = "rep", t = "{{Player}} 取消所有蓄力，爪击改为按射速连续释放。" },
+    [373] = { h = "rep", t = "{{Player}} 连续命中会提升爪击伤害，落空则重置。" },
+    [374] = { h = "add", t = "黑龙：爪击有概率造成 3 倍伤害并降下光柱。" },
+    [376] = { h = "add", t = "黑龙：商店中的电池购买后正常补货。" },
+    [394] = { h = "rep", t = "{{Player}} 爪击自动朝准心位置攻击。" },
+    [395] = { h = "rep", t = "{{Player}} 持有期间电能不再提升 {{ShotSpeed}} 弹速。" },
+    [397] = { h = "rep", t = "{{Player}} 瞄准激光仅为视觉效果，爪击不受牵引影响。" },
+    [401] = { h = "rep", t = "{{Player}} 爪击有 25% 概率在目标身上生成黏着爆炸泪弹。" },
+    [418] = { h = "rep", t = "{{Player}} 每次爪击随机获得一种泪弹特效。#其中炸弹类特效改为爪击附带的爆炸。" },
+    [443] = { h = "add", t = "黑龙：爪击有概率造成 4 倍伤害。" },
+    [444] = { h = "add", t = "黑龙：每次爪击额外发射铅铅笔弹。" },
+    [450] = { h = "add", t = "黑龙：爪击追加发射硬币泪弹。" },
+    [459] = { h = "rep", t = "{{Player}} 爪击有 20% 概率在目标身上生成黏着鼻屎泪弹。" },
+    [461] = { h = "add", t = "黑龙：爪击有概率生成蓝蜘蛛。" },
+    [463] = { h = "add", t = "黑龙：爪击有概率使目标中毒。" },
+    [490] = { h = "add", t = "黑龙：拾取时立刻用现有电能为其充能。" },
+    [494] = { h = "rep", t = "{{Player}} 爪击命中时电弧会传导至附近敌人，最多 4 跳、每跳 0.5 倍 {{Damage}}。" },
+    [496] = { h = "add", t = "黑龙：爪击有概率即死非 Boss 目标，对 Boss 改为 3 倍伤害。" },
+    [503] = { h = "add", t = "黑龙：爪击有概率召唤黑洞。" },
+    [520] = { h = "add", t = "黑龙：击杀敌人时累积电能。" },
+    [531] = { h = "rep", t = "{{Player}} 爪击每 3 次额外喷出一颗泪弹；移除其 {{Tears}} 射速惩罚。" },
+    [533] = { h = "rep", t = "{{Player}} 爪击改为发射三圣颂光束。" },
+    [553] = { h = "rep", t = "{{Player}} 爪击有 25% 概率在目标身上生成黏着孢子泪弹。" },
+    [558] = { h = "add", t = "黑龙：爪击有概率追加一次眼瘤攻击。" },
+    [561] = { h = "rep", t = "{{Player}} 取消所有蓄力，爪击改为按射速连续释放。" },
+    [570] = { h = "rep", t = "{{Player}} 每次爪击随机获得一种颜色效果。#共 9 种，其中蓝色与紫色对爪击无效果。" },
+    [579] = { h = "rep", t = "{{Player}} 攻击方式改为原版英灵剑，爪击不再生效。" },
+    [585] = { h = "add", t = "黑龙：拾取时立刻用现有电能为其充能。" },
+    [603] = { h = "add", t = "黑龙：提升电能上限。" },
+    [619] = { h = "rep", t = "{{Player}} 电能上限与获取翻倍；主主动的额外充能条同样翻倍。" },
+    [625] = { h = "rep", t = "{{Player}} 变身为放大的黑龙外观。" },
+    [647] = { h = "add", t = "黑龙：造成的伤害累积到一定值后转为电能。" },
+    [678] = { h = "rep", t = "{{Player}} 攻击方式改为原版剖腹产，爪击不再生效。" },
+    [1000] = { h = "rep", t = "{{Player}} 向血量最高的敌人降下雷电，造成 {{Damage}} 8 倍伤害并施加虚弱。#每房间首次使用：改为对周围敌人释放电弧。" },
+}
+
+local function zekromEIDCount(t)
+    local n = 0
+    for _ in pairs(t) do n = n + 1 end
+    return n
+end
+
+if ModCallbacks.MC_POST_MODS_LOADED then
+    mod:AddCallback(ModCallbacks.MC_POST_MODS_LOADED, function()
+        -- EID is optional: without it this whole block is a no-op.
+        if not EID or not EID.addDescriptionModifier then return end
+        local zType = safe(function() return Isaac.GetPlayerTypeByName(ZEKROM_NAME) end)
+        if not zType or zType == 0 then return end
+        local registered = 0
+        for id, row in pairs(EID_Zekrom_Descriptions) do
+            local ok = safe(function()
+                EID:addDescriptionModifier("Zekrom_desc_" .. tostring(id),
+                    function(desc)
+                        if not desc then return false end
+                        if desc.ObjType ~= EntityType.ENTITY_PICKUP
+                            or desc.ObjVariant ~= PickupVariant.PICKUP_COLLECTIBLE
+                            or desc.ObjSubType ~= id then
+                            return false
+                        end
+                        return EID:PlayersHaveCharacter(zType) == true
+                    end,
+                    function(desc)
+                        -- addDescriptionModifier expects the (possibly modified)
+                        -- description object back; returning nil would wipe it.
+                        if row.h == "rep" then
+                            desc.Description = row.t
+                        else
+                            local base = desc.Description
+                            if base == nil or base == "" then
+                                desc.Description = row.t
+                            else
+                                desc.Description = base .. "#" .. row.t
+                            end
+                        end
+                        return desc
+                    end)
+                return true
+            end)
+            if ok then registered = registered + 1 end
+        end
+        mod:Log("EID: registered " .. tostring(registered) .. "/"
+            .. tostring(zekromEIDCount(EID_Zekrom_Descriptions)) .. " Zekrom descriptions")
+    end)
+end
+-- ============================================================ EID end
+
 -- ============================================================ registration
 if ModCallbacks.MC_POST_NIGHTMARE_SCENE_SHOW then
     mod:AddCallback(ModCallbacks.MC_POST_NIGHTMARE_SCENE_SHOW, function(a, b)
