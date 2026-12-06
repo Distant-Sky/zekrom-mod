@@ -248,6 +248,7 @@ mod.shieldSprites = {}     -- [cid] = Sprite used to draw the shield bubble
 mod.__shieldSourceSeen = {} -- [cid] = last invincibility-source state (diagnostics)
 mod.itHurtsWindow = {}     -- [cid] = last frame It Hurts tears are allowed
 mod.neptuneCharge = {}     -- [cid] = Neptunus charge, 0..NEPTUNE_MAX
+mod.invincibleCache = {}   -- [cid] = { frame, value } per-tick invincibility memo
 mod.costumeSprites = {}
 mod.bodySprites   = {}
 mod.drawSprites   = {}
@@ -1418,6 +1419,7 @@ function mod:ExplodeIpecac(player, pos, force)
             safe(function() ent:AddPoison(EntityRef(player), 90, 1) end)
         end
     end
+    local brokeGrid = false
     for _, g in ipairs(self:GetCachedGrids()) do
         if g and g.grid and (g.pos - pos):Length() <= 80 then
             -- Hurt it rather than Destroy() it. Destroy() just removes the grid
@@ -1425,9 +1427,15 @@ function mod:ExplodeIpecac(player, pos, force)
             -- super/tinted variants) never get their payout and some rocks are
             -- simply left standing. HurtWithSource is the same call the claw
             -- itself uses, so every destructible type behaves identically.
+            -- The DAMAGE_EXPLOSION flag matters: with flags = 0 some grid types
+            -- do not register the hit at all, which is why the blast stopped
+            -- breaking rocks entirely when this replaced Destroy().
             safe(function()
-                if g.grid:GetType() ~= 0 then
-                    g.grid:HurtWithSource(dmg, EntityRef(player))
+                local gt = g.grid:GetType()
+                if gt ~= 0 then
+                    g.grid:HurtWithSource(dmg, EntityRef(player),
+                        DamageFlag.DAMAGE_EXPLOSION)
+                    brokeGrid = true
                 end
             end)
         end
@@ -1486,7 +1494,10 @@ function mod:ExplodeIpecac(player, pos, force)
             end
         end
     end
-    self.cacheFrame = -1
+    -- Invalidate the grid cache only if this blast actually touched something.
+    -- One claw hit can detonate several times (once per enemy struck), and an
+    -- unconditional cacheFrame = -1 made each of those rescans the whole room.
+    if brokeGrid then self.cacheFrame = -1 end
 
     -- Ipecac explosions are not friendly-fire safe: if Zekrom is inside the
     -- blast, take 1 point (half a heart) of self-damage.
@@ -2585,7 +2596,20 @@ end
 
 -- True when the player is invincible because of an item / trinket / card / pill,
 -- not because of post-hit invulnerability frames.
+-- Cached per logic frame: this is called up to three times per tick (shield
+-- update, shield render, Neptunus gating) and each call costs ~8 pcall-wrapped
+-- engine queries.
 function mod:HasInvincibilitySource(player)
+    local key = cid(player)
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    local cached = self.invincibleCache[key]
+    if cached and cached.frame == frame then return cached.value end
+    local value = self:CheckInvincibilitySource(player)
+    self.invincibleCache[key] = { frame = frame, value = value }
+    return value
+end
+
+function mod:CheckInvincibilitySource(player)
     local effects = safe(function() return player:GetEffects() end)
     if effects then
         for id in pairs(INVINCIBLE_COLLECTIBLES) do
@@ -5009,6 +5033,7 @@ function mod:OnGameStarted(isContinued)
     self.shieldSprites = {}
     self.itHurtsWindow = {}
     self.neptuneCharge = {}
+    self.invincibleCache = {}
     self.costumeSprites = {}
     self.bodySprites = {}
     self.drawSprites = {}
@@ -5409,7 +5434,7 @@ end
 -- 对玩法零影响；true 时只做计时与计数，不改变任何判定、伤害或生成逻辑。
 -- 计时源：REPENTOGON Isaac.GetNanoTime()（纳秒）。输出 [PERF] 行到 log.txt。
 -- 解析：python tools\perf_report.py；协议：PERF_MEASURE_PROTOCOL.md。
-local PERF_ENABLED = true
+local PERF_ENABLED = false
 
 local PERF = { armed = true, dead = false }
 do
