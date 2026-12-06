@@ -2154,30 +2154,21 @@ function mod:MeleeHit(player, dir, reach, damageOverride, origin)
         end
     end
 
-    -- Destructible grid objects
-    local room = safe(function() return Game():GetRoom() end)
-    if not room then return hit end
-    local gridSize = safe(function() return room:GetGridSize() end) or 0
-    for i = 0, gridSize - 1 do
-        local grid = safe(function() return room:GetGridEntity(i) end)
-        if grid then
-            local gt = safe(function() return grid:GetType() end)
-            if gt and DESTRUCTIBLE_GRID[gt] then
-                local gpos = safe(function() return room:GetGridPosition(i) end)
-                if gpos then
-                    local off = gpos - originPos
-                    local dist = off:Length()
-                    if dist <= reach + 25 then
-                        local dot = 0
-                        if dist > 0.01 then dot = dir:Dot(off * (1 / dist)) end
-                        if dot > 0.25 or dist < 50 then
-                            hit = true
-                            safe(function()
-                                grid:HurtWithSource(math.max(1, math.floor(baseDmg)), EntityRef(player))
-                            end)
-                        end
-                    end
-                end
+    -- Destructible grid objects. Iterate the cached list instead of walking every
+    -- grid index in the room: GetCachedGrids already filters to DESTRUCTIBLE_GRID
+    -- and is built once per tick, whereas the old loop called GetGridEntity for
+    -- every tile (each wrapped in its own pcall) on every swing.
+    for _, g in ipairs(self:GetCachedGrids()) do
+        local off = g.pos - originPos
+        local dist = off:Length()
+        if dist <= reach + 25 then
+            local dot = 0
+            if dist > 0.01 then dot = dir:Dot(off * (1 / dist)) end
+            if dot > 0.25 or dist < 50 then
+                hit = true
+                safe(function()
+                    g.grid:HurtWithSource(math.max(1, math.floor(baseDmg)), EntityRef(player))
+                end)
             end
         end
     end
