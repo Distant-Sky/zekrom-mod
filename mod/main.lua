@@ -232,6 +232,8 @@ mod.killCount     = {}
 mod.costumeFixed  = {}
 mod.glowFixed     = {}
 mod.invincibleShield = {}  -- [cid] = true while the mod granted the shield
+mod.shieldFx = {}          -- [cid] = EntityEffect used as the shield bubble
+mod.__shieldSourceSeen = {} -- [cid] = last invincibility-source state (diagnostics)
 mod.itHurtsWindow = {}     -- [cid] = last frame It Hurts tears are allowed
 mod.costumeSprites = {}
 mod.bodySprites   = {}
@@ -2588,22 +2590,52 @@ end
 -- Grants a Book of Shadows shield while an invincibility item is active, so the
 -- state is visible on Zekrom again. The shield does not stop the claw, so the
 -- "can attack while invincible" behaviour is preserved on purpose.
+-- While an invincibility item is active, spawn a visible shield bubble that
+-- follows the player. Adding Book of Shadows' CollectibleEffect turned out to
+-- produce no visual at all (its bubble is drawn through the player sprite's
+-- glow layer, which stays empty because the Zekrom skin is a transparent sheet),
+-- so the bubble is spawned as its own effect instead.
+local SHIELD_FX_VARIANT = (EffectVariant and EffectVariant.COLLECTIBLE_TRINITY_SHIELD) or 243
+
 function mod:UpdateInvincibleShield(player)
     local key = cid(player)
-    local effects = safe(function() return player:GetEffects() end)
-    if not effects then return end
     local source = self:HasInvincibilitySource(player)
-    local hasShield = safe(function()
-        return effects:HasCollectibleEffect(SHIELD_EFFECT_ID) end) == true
-    if source and not hasShield then
-        safe(function() effects:AddCollectibleEffect(SHIELD_EFFECT_ID, false, 1) end)
-        self.invincibleShield[key] = true
-        self:Log("invincibility shield granted")
-    elseif not source and self.invincibleShield[key] then
-        -- Only take back a shield this code granted; a real Book of Shadows
-        -- shield is left alone.
-        safe(function() effects:RemoveCollectibleEffect(SHIELD_EFFECT_ID, -1) end)
-        self.invincibleShield[key] = nil
+    -- Breadcrumb on state change only, so a failed detection is diagnosable
+    -- without flooding the log.
+    if source ~= self.__shieldSourceSeen[key] then
+        self.__shieldSourceSeen[key] = source
+        safe(function()
+            Isaac.DebugString("[Zekrom][SHIELD] source=" .. tostring(source)
+                .. " inv=" .. tostring(safe(function() return player:HasInvincibility() end))
+                .. " cd=" .. tostring(safe(function() return player:GetDamageCooldown() end))
+                .. " has298=" .. tostring(safe(function()
+                    return player:GetEffects():HasCollectibleEffect(298) end))
+                .. " fx=" .. tostring(self.shieldFx[key] ~= nil))
+        end)
+    end
+    local fx = self.shieldFx[key]
+    if fx and safe(function() return fx:Exists() end) ~= true then
+        fx = nil
+        self.shieldFx[key] = nil
+    end
+    if source then
+        if not fx then
+            fx = safe(function()
+                return Isaac.Spawn(EntityType.ENTITY_EFFECT, SHIELD_FX_VARIANT, 0,
+                    player.Position, Vector.Zero, player)
+            end)
+            if fx then
+                self.shieldFx[key] = fx
+                self:Log("invincibility shield effect spawned")
+            end
+        else
+            -- Keep it centred on the player in case the effect does not follow
+            -- its spawner on its own.
+            safe(function() fx.Position = player.Position end)
+        end
+    elseif fx then
+        safe(function() fx:Remove() end)
+        self.shieldFx[key] = nil
     end
 end
 
@@ -4694,6 +4726,7 @@ function mod:ResetLevelVisualState(player)
     -- the per-layer spritesheet replacement; force it to be applied again.
     self.glowFixed[key] = nil
     self.invincibleShield[key] = nil
+    self.shieldFx[key] = nil
     self.itHurtsWindow[key] = nil
     self.mawCharge[key] = nil
     self.pendingOneShotCharge[key] = nil
@@ -4857,6 +4890,7 @@ function mod:OnGameStarted(isContinued)
     self.costumeFixed = {}
     self.glowFixed = {}
     self.invincibleShield = {}
+    self.shieldFx = {}
     self.itHurtsWindow = {}
     self.costumeSprites = {}
     self.bodySprites = {}
@@ -5681,6 +5715,18 @@ if ModCallbacks.MC_POST_MODS_LOADED then
         if not EID or not EID.addDescriptionModifier then return end
         local zType = safe(function() return Isaac.GetPlayerTypeByName(ZEKROM_NAME) end)
         if not zType or zType == 0 then return end
+        -- Register the custom avatar so {{Player}} renders the Zekrom face
+        -- instead of the placeholder EID draws for unknown characters.
+        if EID.addIcon then
+            local okIcon = safe(function()
+                local iconSpr = Sprite()
+                iconSpr:Load("gfx/ui/zekrom_icon_eid.anm2", true)
+                if not iconSpr:IsLoaded() then return false end
+                EID:addIcon("Player" .. tostring(zType), "Idle", 0, 16, 16, 0, 0, iconSpr)
+                return true
+            end)
+            mod:Log("EID: zekrom avatar icon registered=" .. tostring(okIcon))
+        end
         local registered = 0
         for id, row in pairs(EID_Zekrom_Descriptions) do
             local ok = safe(function()
