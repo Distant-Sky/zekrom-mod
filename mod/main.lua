@@ -1420,8 +1420,15 @@ function mod:ExplodeIpecac(player, pos, force)
     end
     for _, g in ipairs(self:GetCachedGrids()) do
         if g and g.grid and (g.pos - pos):Length() <= 80 then
+            -- Hurt it rather than Destroy() it. Destroy() just removes the grid
+            -- entity, which skips the per-type break logic: X Rocks (and the
+            -- super/tinted variants) never get their payout and some rocks are
+            -- simply left standing. HurtWithSource is the same call the claw
+            -- itself uses, so every destructible type behaves identically.
             safe(function()
-                if g.grid:GetType() ~= 0 then g.grid:Destroy() end
+                if g.grid:GetType() ~= 0 then
+                    g.grid:HurtWithSource(dmg, EntityRef(player))
+                end
             end)
         end
     end
