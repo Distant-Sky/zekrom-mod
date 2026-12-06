@@ -2461,6 +2461,12 @@ function mod:OnFireTear(tear)
     end
     local player = spawner and safe(function() return spawner:ToPlayer() end)
     if not player then
+        -- A spawner that exists but is not a player (Sad Bombs' bomb, a wisp,
+        -- an effect) means this tear did not come from the player's own tear
+        -- stream. Parent usually still points back at the player for bomb-placed
+        -- tears, so only fall back to Parent when there is no spawner at all --
+        -- otherwise Sad Bombs' ring got deleted along with native tears.
+        if spawner then return end
         local parent = safe(function() return tear.Parent end)
         player = parent and safe(function() return parent:ToPlayer() end)
     end
