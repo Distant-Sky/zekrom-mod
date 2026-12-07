@@ -14,5 +14,4 @@
 # Public-facing repository docs. These are meant to be read on GitHub, so they
 # are tracked even though everything else outside mod/ stays local.
 !README.md
-!CREDITS.md
 !LICENSE
