@@ -50,19 +50,16 @@ Battery. Holding Jacob's Ladder unlocks a hidden mode...
 
 ### 爪击 / The Claw
 
-近战挥爪取代泪弹。挥击方向跟随瞄准，命中前方扇形而非单点；蓄力后松手可打出更重的一击。
+近战挥爪取代泪弹。挥击方向跟随瞄准，命中前方扇形而非单点。
 
 The melee claw replaces tears. Swing direction follows your aim, and it hits in a
-short arc rather than a single point; charging before release delivers a heavier
-blow.
+short arc rather than a single point.
 
 ### 角色 / Character
 
-专属黑心血条、选人界面美术、立绘、Boss 名牌与死亡界面，并带有结局保护，确保 Dogma、祸兽、宝箱结局等剧情流程不会被自定义攻击路径破坏。
+选人界面美术、立绘、Boss 名牌与死亡界面。
 
-A custom black-heart health bar, character select art, portraits, boss name plate
-and death screen, plus ending protection so story sequences (Dogma, The Beast,
-chest endings) are not broken by the custom attack path.
+Character select art, portraits, boss name plate and death screen.
 
 ### 模组集成 / Mod Integration
 
@@ -94,55 +91,22 @@ simpler: replacing the contents of that one folder is enough.
 
 ---
 
-## 爪击的行为 / How the Claw Behaves
-
-| 情况 / Situation | 结果 / What happens |
-|---|---|
-| 常规 / Normal | 按下攻击键，爪击朝瞄准方向挥出 / Claw swings toward your aim on the fire key |
-| 蓄力 / Charged | 按住蓄力，松手打出更强一击 / Hold the fire key, release for a stronger swing |
-| 持有取代泪弹的道具 / Holding a tear-replacing item | 爪击被接管，改用该道具自身的攻击 / The claw is taken over; that item's own attack is used |
-| 持有十字准心（Marked） / Holding Marked | 爪击只朝准心标记攻击，准心出现前不攻击 / The claw only fires at the crosshair marker, and will not attack before it exists |
-| 处于禁止攻击的无敌状态 / Cannot-attack invincibility | 爪击停止，海王星蓄力条保持不动 / The claw stops; the Neptunus charge bar is left untouched |
-
----
-
 ## 兼容性 / Compatibility
 
-本 mod 的核心是**取代泪弹攻击**，因此所有以泪弹为前提的道具都需要单独处理。分为两类：
+本 mod 的核心是**取代泪弹攻击**，但实现方式并非制造一个新的攻击方式，而是开发出一个独特的附带攻击。因此所有以泪弹为前提的道具都需要单独处理。分为两类：
 
 1. **改造型**——道具仍然有效，但效果被翻译到爪击上（伤害、体型、射速、命中特效等）。
 2. **覆盖型**——道具直接取代爪击，恢复为原版行为。例如：胎儿博士、硫磺火、史诗胎儿博士、妈妈的菜刀、科技 X、英灵剑、剖腹产。
 
-This mod is built around **replacing the tear attack**, so items that assume
-tears need explicit handling. Two broad categories exist:
+This mod's core is **replacing the tear attack**, but not by inventing a new
+attack type — rather by developing a distinct secondary attack. Items that assume
+tears therefore need to be handled individually. Two broad categories exist:
 
 1. **Modified** — the item still works, but its effect is translated onto the
    claw (damage, size, fire rate, on-hit procs, and so on).
 2. **Overriding** — the item replaces the claw outright and vanilla behaviour
    takes over. Examples: Dr. Fetus, Brimstone, Epic Fetus, Mom's Knife, Tech X,
    Spirit Sword, Caesarean Section.
-
-由于 mod 添加的道具与角色 ID 由游戏在运行时分配，本 mod 通过**名称**解析自己添加的 ID，而不是写死数字。
-
-Because item IDs for modded content are assigned at runtime, this mod resolves
-its own collectible and character IDs by name rather than hard-coding them. It
-does not assume a fixed ID for anything it adds.
-
----
-
-## 从源码构建 / Building from Source
-
-本仓库只跟踪 mod 本体（`mod/`）。静态检查工具刻意不入库，所以刚克隆下来时无法直接跑检查。
-
-The repository tracks only the mod itself (`mod/`). The static-check tooling is
-kept out of the repository on purpose, so a fresh clone cannot run the checks
-until those tools are present.
-
-安装开发版：把 `mod/` 的内容复制到 `mods/zekrom/`。没有编译步骤——`main.lua` 由 REPENTOGON 直接加载。
-
-To install a development build, copy the contents of `mod/` into
-`mods/zekrom/`. There is no compile step: `main.lua` is loaded directly by
-REPENTOGON.
 
 ---
 
@@ -169,10 +133,10 @@ them.*
 
 ## 许可 / License
 
-本仓库的源代码与原创美术以 **TODO: 待定** 发布。
+本仓库的源代码与原创美术以 **MIT** 发布。
 
 The source code and original artwork in this repository are released under
-**TODO: choose a license**.
+**MIT**.
 
 第三方贴图版权仍归其原作者所有，按各自条款在此使用。
 
