@@ -1,59 +1,68 @@
 # Zekrom
 
-以撒的结合：忏悔+ 的自定义角色 mod，基于 [REPENTOGON](https://repentogon.com/)。
+## 这是什么 / What is this
 
-A custom character mod for **The Binding of Isaac: Repentance+**, built on
-[REPENTOGON](https://repentogon.com/).
+这是来自《宝可梦》系列的黑龙捷克罗姆，现已加入地下室豪华套餐！初始自带：3黑心的红心体质，亮灯泡，还有飞行功能以及专属主动交错闪电！初始攻击方式为近战的爪击，拥有强大的群攻能力，且具备更加强大的道具兼容能力！
+
+This is Zekrom, the Deep Black Pokémon — now joining the basement roster!
+Starting loadout: three black-heart containers, a lit bulb, flight, and the
+exclusive active Fusion Bolt. The default attack is a melee claw with strong
+area coverage and unusually deep item compatibility.
 
 ---
 
-## 这是什么 / What is this
+## 要求 / Requirements
 
-Zekrom 用**黑龙爪击**取代了原本的泪弹攻击：瞄准、挥爪，命中前方一小片扇形范围内的所有目标。角色还拥有一套独立的**电能系统**，既作为电池为主动道具充能，也驱动专属的黑心血条。
+该mod需要忏悔龙（repentogon rep+）和忏悔+DLC。
 
-Zekrom replaces the tear-based attack with a hand-driven **claw**: you aim, the
-claw swings, and everything in a short arc in front of you takes damage. The
-character also runs its own **energy meter**, which doubles as a battery pool for
-active items and drives a custom black-heart health bar.
+This mod requires REPENTOGON (Rep+) and the Repentance+ DLC.
 
-> **必须安装 REPENTOGON。** 在原生忏悔+ 下无法加载。
->
-> **Requires REPENTOGON.** This mod will not load on vanilla Repentance.
+| 项目 / Item | 说明 / Detail |
+|---|---|
+| 游戏 / Game | The Binding of Isaac: Repentance+ |
+| 框架 / Framework | [REPENTOGON](https://repentogon.com/) 1.1.3a 或更高 / or newer |
+| 可选 / Optional | External Item Descriptions（用于描述文本 / for the description entries） |
 
 ---
 
 ## 特性 / Features
 
-### 爪击 / The Claw
-
-完全取代泪弹。挥击方向跟随瞄准，命中前方扇形而非单点。
-蓄力攻击：按住蓄力，松手释放更重的一击。
-
-Replaces tears entirely. Swing direction follows your aim, and the claw hits in a
-short arc rather than a single point.
-Charge attacks: hold to build up, release for a heavier swing.
-
 ### 电能系统 / Energy System
 
-一套独立的电能条，通过清房间和特定道具事件积累。
-自动用于给主动道具充能，让主动道具更频繁可用。
-部分道具会提升上限或获取速率。
+隆重介绍黑龙独特的电能系统！电能可以一定程度上提升黑龙的攻击、射速、幸运属性，清理房间拾取电池获取更多电能来增幅战斗能力，在主动道具充能不足时还会自动用来充电！
 
-A separate energy meter, filled by clearing rooms and by specific item events.
-Spent automatically to recharge your active item, so a charged active is
-available more often.
-Several items expand the cap or the gain rate.
+Introducing Zekrom's unique energy system! Energy grants a degree of Attack,
+Tear Rate and Luck. Clearing rooms and picking up batteries builds more energy to
+amplify combat power, and it is also spent automatically to recharge actives that
+are running low.
+
+### 交错闪电 / Fusion Bolt
+
+然后是我们的专属副手主动交错闪电！具有兆极电压特性的黑龙可以用交错闪电无视大部分怪物的特殊能力直接造成伤害！作为随时间充能的主动，第一次在房间使用可以获得类似于雅各布天梯的传导电弧效果，爪击进一步强化群攻能力~而第二次使用则会直接锁定血量最高的敌人造成大量伤害！配合蓄电池、锋利插头、车载电池使用更佳~拥有雅各布天梯时还可以解锁隐藏模式......
+
+And then there's the exclusive secondary active, Fusion Bolt! With the Teravolt
+ability, Zekrom can use Fusion Bolt to deal damage directly, ignoring most
+enemies' special defenses. As a timed-charge active, its first use in a room
+produces a chained arc similar to Jacob's Ladder and further strengthens the
+claw's area coverage; the second use instead locks onto the highest-HP enemy and
+deals heavy damage. Pairs especially well with The Battery, Sharp Plug and Car
+Battery. Holding Jacob's Ladder unlocks a hidden mode...
+
+### 爪击 / The Claw
+
+近战挥爪取代泪弹。挥击方向跟随瞄准，命中前方扇形而非单点；蓄力后松手可打出更重的一击。
+
+The melee claw replaces tears. Swing direction follows your aim, and it hits in a
+short arc rather than a single point; charging before release delivers a heavier
+blow.
 
 ### 角色 / Character
 
-专属黑心血条。
-专属的选人界面美术、立绘、Boss 名牌与死亡界面。
-结局保护，确保 Dogma、祸兽、宝箱结局等剧情流程不会被自定义攻击路径破坏。
+专属黑心血条、选人界面美术、立绘、Boss 名牌与死亡界面，并带有结局保护，确保 Dogma、祸兽、宝箱结局等剧情流程不会被自定义攻击路径破坏。
 
-Custom black-heart health bar.
-Custom character select art, portraits, boss name plate, and death screen.
-Ending protection so story sequences (Dogma, The Beast, chest endings) are not
-broken by the custom attack path.
+A custom black-heart health bar, character select art, portraits, boss name plate
+and death screen, plus ending protection so story sequences (Dogma, The Beast,
+chest endings) are not broken by the custom attack path.
 
 ### 模组集成 / Mod Integration
 
@@ -61,16 +70,6 @@ broken by the custom attack path.
 
 Optional [EID](https://github.com/wofsauge/External-Item-Descriptions) support:
 item descriptions for everything this mod changes.
-
----
-
-## 要求 / Requirements
-
-| 项目 / Item | 说明 / Detail |
-|---|---|
-| 游戏 / Game | The Binding of Isaac: Repentance+ |
-| 框架 / Framework | [REPENTOGON](https://repentogon.com/) 1.1.3a 或更高 / or newer |
-| 可选 / Optional | External Item Descriptions（用于描述文本 / for the description entries） |
 
 ---
 
