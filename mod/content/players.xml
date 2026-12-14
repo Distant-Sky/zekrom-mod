@@ -5,7 +5,7 @@
         skin="character_zekrom.png"
         hp="0"
         blackhearts="6"
-        items="63"
+        items=""
         trinket="100"
         portrait="playerportrait_zekrom.png"
         nameimage="playername_zekrom.png" />

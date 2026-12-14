@@ -146,6 +146,8 @@ local ID_IPECAC       = 149
 local ID_BRIMSTONE    = 118
 local ID_MAW          = 399
 local ID_ATHAME       = 408
+local ID_HOST_HAT     = 375 -- Host Hat: explosion immunity
+local ID_PYROMANIAC   = 223 -- Pyromaniac: explosion immunity + half-heart heal
 
 local ENERGY_MAX      = 99
 local BASE_REACH      = 70
@@ -266,6 +268,9 @@ mod.hourglassReset = {}
 mod.pendingRoomCharge = {}
 mod.pendingBulbRefresh = {}
 mod.pendingOneShotCharge = {}
+mod.ambushWave = {}      -- [cid] = last challenge/boss-rush wave number seen
+mod.ambushSeen = {}      -- [cid] = an enemy already spawned in this wave
+mod.sadBombFrame = {}    -- [cid] = frame the Sad Bombs claw ring was spawned
 mod.DEBUG_LOG = false
 mod.endingGuard = false
 mod.pendingNightmareEnding = false
@@ -404,6 +409,14 @@ function mod:IsMainActiveFull(player)
     return true
 end
 
+-- Energy should only accumulate when the main active cannot take the charge
+-- any more: with an empty slot there is nothing to fill, and a full slot is
+-- the only state in which GetEnergyCap opens. Awarding energy while the bar
+-- still has room would silently delete the payout.
+function mod:CanAccumulateEnergy(player)
+    return self:IsMainActiveFull(player)
+end
+
 function mod:TechXBlocksShotSpeed(player)
     if not player or safe(function() return player:HasCollectible(395) end) ~= true then
         return false
@@ -433,8 +446,16 @@ end
 
 function mod:HasClawOverride(player)
     if not player then return false end
+    -- Spirit Sword overrides Dr. Fetus: holding both suppresses the Fetus
+    -- attack, and the claw is what replaces it. Letting the Fetus flag win
+    -- would leave the player with neither the Fetus tear nor the claw.
+    local hasSword = safe(function() return player:HasCollectible(ID_SPIRIT_SWORD) end) == true
     for _, id in ipairs({ 678, 52, 168, 118, 329 }) do
-        if safe(function() return player:HasCollectible(id) end) then return true end
+        if id == 52 and hasSword then
+            -- covered by Spirit Sword, skip
+        elseif safe(function() return player:HasCollectible(id) end) then
+            return true
+        end
     end
     return false
 end
@@ -516,13 +537,16 @@ end
 -- Cap is only open when there is no main active, or the main active is full
 -- (normal charge and The Battery's extra charge both full).
 function mod:GetEnergyCap(player)
-    -- Locked cap: 8 + 4*x, or 16 + 8*x with Birthright.
+    -- Locked cap: 6 + 4*x, or 12 + 8*x with Birthright. The base was 8 until
+    -- the 2026-12-07 balance pass: at 8 energy the claw matched Azazel's DPS,
+    -- so a cap of 6 guarantees the character can never reach that plateau
+    -- without a battery item.
     -- Charging an active only spends energy; it never changes the cap.
     local x = math.max(0, self:CountBatteryItems(player) or 0)
     if self:HasBirthright(player) then
-        return 16 + 8 * x
+        return 12 + 8 * x
     end
-    return 8 + 4 * x
+    return 6 + 4 * x
 end
 
 function mod:GetSize(player)
@@ -1156,15 +1180,15 @@ function mod:OnEvaluateCache(player, flag)
         appliedSet.speed = base
 
     elseif flag == CacheFlag.CACHE_SHOTSPEED then
+        -- Shot speed no longer scales with energy. It entered damage through
+        -- sqrt(SS), so every energy point was worth both +0.2 ATK and a
+        -- multiplicative bump -- removing it drops full-energy DPS ~13%
+        -- without touching the flat part of the curve.
         local cur = player.ShotSpeed or 1.0
         local base = cacheBase(cur, appliedSet.shotspeed, baseSet.shotspeed)
         baseSet.shotspeed = base
-        local target = base + 0.05 * stacks
-        if self:TechXBlocksShotSpeed(player) then
-            target = base
-        end
-        player.ShotSpeed = target
-        appliedSet.shotspeed = target
+        player.ShotSpeed = base
+        appliedSet.shotspeed = base
 
     elseif flag == CacheFlag.CACHE_LUCK then
         local cur = player.Luck or 0
@@ -1218,6 +1242,11 @@ end
 function mod:GetReach(player)
     local tr = safe(function() return player.TearRange end) or BASE_TEAR_RANGE
     if tr <= 0 then tr = BASE_TEAR_RANGE end
+    -- Stye / Blood Clot add range to the single eye; map it onto the claw so
+    -- the same bonuses still extend the swing.
+    local function has(id) return safe(function() return player:HasCollectible(id) end) == true end
+    if has(731) then tr = tr + 3.25 end -- Stye
+    if has(254) then tr = tr + 1.37 end -- Blood Clot
     local reach = BASE_REACH * (tr / BASE_TEAR_RANGE)
     -- Final hit distance (reach + 25) is floored at 60 px = 1.5 tiles,
     -- which is roughly the old 3.5-range feel.
@@ -1336,6 +1365,13 @@ end
 
 function mod:GetClawBaseDamage(player)
     local dmg = (player.Damage or 3.5) * 2.5 - 1.0
+    -- Single-eye items: their vanilla one-eye bonuses had no claw mapping.
+    -- Multipliers first, then flat bonuses.
+    local function has(id) return safe(function() return player:HasCollectible(id) end) == true end
+    if has(155) then dmg = dmg * 1.17 end -- The Peeper
+    if has(731) then dmg = dmg * 1.14 end -- Stye
+    if has(154) then dmg = dmg + 2.5 end  -- Chemical Peel
+    if has(254) then dmg = dmg + 1.25 end -- Blood Clot
     if dmg < 0 then dmg = 0 end
     return dmg
 end
@@ -1525,10 +1561,23 @@ function mod:ExplodeIpecac(player, pos, force)
     if brokeGrid then self.cacheFrame = -1 end
 
     -- Ipecac explosions are not friendly-fire safe: if Zekrom is inside the
-    -- blast, take 1 point (half a heart) of self-damage.
+    -- blast, take 1 point (half a heart) of self-damage. Host Hat and
+    -- Pyromaniac make the player explosion-proof; Pyromaniac additionally
+    -- heals half a red heart when the blast touches them (vanilla behaviour,
+    -- which a manual blast has to reproduce itself).
     if (player.Position - pos):Length() <= 80 then
-        local selfDmg = ((player.Damage or 3.5) > 85) and 2 or 1
-        safe(function() player:TakeDamage(selfDmg, 0, EntityRef(player), 0) end)
+        local pyro = safe(function() return player:HasCollectible(ID_PYROMANIAC) end) == true
+        local hostHat = safe(function() return player:HasCollectible(ID_HOST_HAT) end) == true
+        if pyro or hostHat then
+            -- Pyromaniac heals half a red heart only when a red container
+            -- exists; GetMaxHearts is in half hearts, so 2 = one container.
+            if pyro and (safe(function() return player:GetMaxHearts() end) or 0) >= 2 then
+                safe(function() player:AddHearts(1) end)
+            end
+        else
+            local selfDmg = ((player.Damage or 3.5) > 85) and 2 or 1
+            safe(function() player:TakeDamage(selfDmg, 0, EntityRef(player), 0) end)
+        end
     end
 end
 
@@ -1552,6 +1601,49 @@ function mod:ExplodeIpecacAtWalls(player, claws, origin)
             return
         end
     end
+end
+
+-- Sad Bombs (c35) normally fires a ring of tears when its bomb explodes. The
+-- native ring is suppressed along with the rest of the tear stream, and
+-- keeping it alive through OnFireTear proved unreliable, so the ring is
+-- reproduced as claws instead: 8 swing sprites plus one ring-shaped damage
+-- pass (each enemy is hit once, not once per spoke).
+function mod:SpawnClawRing(player, pos, count)
+    if not player or not pos then return end
+    count = count or 8
+    local reach = self:GetReach(player)
+    local dmg = self:GetClawBaseDamage(player)
+    for i = 1, count do
+        local a = (i - 1) / count * math.pi * 2
+        local dir = Vector(math.cos(a), math.sin(a))
+        self:SpawnSwing(player, dir, reach, pos)
+    end
+    for _, ent in ipairs(self:GetCachedRoomEntities()) do
+        if ent and ent:Exists() and not ent:IsDead()
+            and safe(function() return ent:IsActiveEnemy(false) end)
+            and safe(function() return ent:IsVulnerableEnemy() end)
+            and not safe(function() return ent:HasEntityFlags(EntityFlag.FLAG_FRIENDLY) end)
+            and (ent.Position - pos):Length() <= reach + 25 then
+            safe(function() ent:TakeDamage(dmg, 0, EntityRef(player), 0) end)
+        end
+    end
+end
+
+-- Fires when an explosion deals its damage; Source is the bomb for real bombs.
+-- Frame-keyed so a single explosion produces exactly one ring.
+function mod:OnBombDamage(pos, source)
+    if not pos then return end
+    local player = safe(function() return Isaac.GetPlayer(0) end)
+    if not player or not self:IsZekrom(player) then return end
+    if safe(function() return player:HasCollectible(35) end) ~= true then return end
+    if not source or safe(function() return source.Type end) ~= EntityType.ENTITY_BOMB then
+        return
+    end
+    local frame = (Game() and Game():GetFrameCount()) or 0
+    local key = cid(player)
+    if self.sadBombFrame[key] == frame then return end
+    self.sadBombFrame[key] = frame
+    self:SpawnClawRing(player, pos)
 end
 
 function mod:SpawnLittleHornHand(player, pos)
@@ -1588,6 +1680,9 @@ function mod:SpawnEuthanasiaRing(player, pos)
         if tear then
             safe(function() tear.CollisionDamage = (player.Damage or 3.5) * 3.0 end)
             safe(function() tear.TearFlags = player.TearFlags end)
+            -- Euthanasia's ring is black in vanilla; BLUE tears would show the
+            -- default colour instead.
+            safe(function() tear:SetColor(Color(0, 0, 0, 1, 0, 0, 0), 0, 0, true, true) end)
         end
     end
 end
@@ -1888,7 +1983,8 @@ function mod:GetClawTargets()
     local cached = self.clawTargets
     if cached and cached.frame == frame then return cached end
     local valid, rx, ry = {}, {}, {}
-    for _, ent in ipairs(self:GetCachedRoomEntities()) do
+    local ents, nValid = self:GetCachedRoomEntities(), 0
+    for _, ent in ipairs(ents) do
         if ent and ent:Exists() and not ent:IsDead() then
             local isEnemy = safe(function() return ent:IsActiveEnemy(false) end)
             if isEnemy and safe(function() return ent:IsVulnerableEnemy() end)
@@ -1900,6 +1996,7 @@ function mod:GetClawTargets()
                 if sy <= 0 then sy = 1 end
                 local ptr = GetPtrHash(ent)
                 valid[ptr] = true
+                nValid = nValid + 1
                 if size > 0 then
                     rx[ptr] = size * sx
                     ry[ptr] = size * sy
@@ -1910,6 +2007,10 @@ function mod:GetClawTargets()
             end
         end
     end
+    -- Sizes of the two populations. Reading them costs nothing here (the loop
+    -- already ran) and answers "how much of the room scan is wasted work".
+    self.roomEntityCount = #ents
+    self.clawTargetCount = nValid
     cached = { frame = frame, valid = valid, rx = rx, ry = ry }
     self.clawTargets = cached
     return cached
@@ -3159,7 +3260,25 @@ function mod:OnPrePickupCollision(pickup, collider)
     -- inside the engine's own purchase handling; returning true here skips that
     -- flow, so the player paid, the pickup vanished, and the slot stayed empty.
     -- Non-shop batteries and charged keys keep the collect animation below.
+    -- Exception: the engine refuses a battery purchase when the active is full
+    -- even if energy is not, so buy it here and route the charge into energy.
     if safe(function() return pickup:IsShopItem() end) == true then
+        if pickup.Variant == PICKUP_BATTERY
+            and self:IsMainActiveFull(player)
+            and self:GetEnergy(player) < self:GetEnergyCap(player) then
+            local price = safe(function() return pickup.Price end) or 3
+            if (safe(function() return player:GetNumCoins() end) or 0) >= price then
+                safe(function() player:AddCoins(-price) end)
+                local sub = pickup.SubType
+                local value = 6
+                if sub == 2 then value = 2
+                elseif sub == 3 then value = 12
+                elseif sub == 4 then value = 6 end
+                self:AddEnergyRaw(player, value)
+                safe(function() pickup:Remove() end)
+                return true
+            end
+        end
         return nil
     end
 
@@ -3304,10 +3423,10 @@ function mod:EnsureFusionBolt(player)
 end
 
 function mod:EnsureStartingItems(player)
-    -- players.xml already grants these; this is a safety net for odd load orders.
-    if not safe(function() return player:HasCollectible(ID_BATTERY) end) then
-        safe(function() player:AddCollectible(ID_BATTERY, 0, false) end)
-    end
+    -- players.xml grants the bulb; this is a safety net for odd load orders.
+    -- The Battery is no longer granted (2026-12-07 balance pass): a starting
+    -- battery doubled the active charge bar, kept the energy cap at 10 and
+    -- let the full-energy DPS plateau sit above Azazel's.
     if not safe(function() return player:HasTrinket(TRINKET_BULB) end) then
         safe(function() player:AddTrinket(TRINKET_BULB) end)
     end
@@ -3328,8 +3447,11 @@ end
 -- Base charge granted by a room clear, before 4.5 Volt suppression.
 function mod:GetClearCharge(room)
     local rtype = safe(function() return room:GetType() end)
-    if RoomType and RoomType.ROOM_BOSSRUSH and rtype == RoomType.ROOM_BOSSRUSH then return 2 end
-    if RoomType and RoomType.ROOM_CHALLENGE and rtype == RoomType.ROOM_CHALLENGE then return 1 end
+    -- Challenge rooms and Boss Rush are multi-wave rooms. Their energy is paid
+    -- per wave inside UpdateRoomClear, so the final room-clear trigger must not
+    -- pay again (it fires once, at the end, for the whole ambush).
+    if RoomType and RoomType.ROOM_BOSSRUSH and rtype == RoomType.ROOM_BOSSRUSH then return 0 end
+    if RoomType and RoomType.ROOM_CHALLENGE and rtype == RoomType.ROOM_CHALLENGE then return 0 end
     local shape = safe(function() return room:GetRoomShape() end)
     if shape and RoomShape then
         if (RoomShape.ROOMSHAPE_2x2 and shape == RoomShape.ROOMSHAPE_2x2)
@@ -3358,8 +3480,13 @@ function mod:OnPostRoomTriggerClear()
     if not room then return end
     local level = game:GetLevel()
     local idx = safe(function() return level:GetCurrentRoomIndex() end) or 0
-    if self.clearGranted[idx] then return end
-    self.clearGranted[idx] = true
+    -- The mirror world (Dimension.MIRROR) reuses the room index of the normal
+    -- floor, so a plain index key treats the mirror copy as already paid once
+    -- the normal room was cleared. Include the dimension in the key.
+    local dim = safe(function() return level:GetDimension() end) or 0
+    local clearKey = idx .. "@" .. tostring(dim)
+    if self.clearGranted[clearKey] then return end
+    self.clearGranted[clearKey] = true
 
     local key = cid(player)
     local before = self.preClearCharge[key]
@@ -3389,8 +3516,10 @@ function mod:OnPostRoomTriggerClear()
                     .. " energy=" .. tostring(v))
             end
         else
-            if not self.pendingRoomCharge then self.pendingRoomCharge = {} end
-            self.pendingRoomCharge[key] = { player = player, amount = needed }
+            -- Grant immediately: deferring to pendingRoomCharge lost the
+            -- Birthright top-up whenever the deferred pass did not run, which
+            -- left the player with one charge instead of two.
+            self:GrantRoomClearCharge(player, needed, needed)
         end
     end
 end
@@ -3410,19 +3539,51 @@ function mod:UpdateRoomClear()
         self.clearRoom = idx
         self.clearWas = clear
         self.greedWave = safe(function() return level.GreedModeWave end)
+        self.ambushWave[roomKey] = 0
+        self.ambushSeen[roomKey] = false
         return
     end
 
     self.clearWas = clear
 
+    -- Greed waves: the wave counter ticks up as the spawn telegraph appears,
+    -- which is exactly the "new wave showed up" moment. 4.5 Volt suppresses
+    -- the payout, matching the room-clear path.
     if game:IsGreedMode() then
-        local wave = safe(function() return game:GetLevel().GreedModeWave end)
+        local wave = safe(function() return level.GreedModeWave end)
         if wave and self.greedWave and wave > self.greedWave then
-            if not safe(function() return player:HasCollectible(ID_VOLT) end) then
-                self:AddChargeGain(player, 1, "greed")
+            if not safe(function() return player:HasCollectible(ID_VOLT) end)
+                and self:CanAccumulateEnergy(player) then
+                self:AddEnergyRaw(player, 1)
             end
         end
         if wave then self.greedWave = wave end
+        return
+    end
+
+    -- Challenge rooms / Boss Rush: pay once per wave, after the wave actually
+    -- spawned (alive > 0 seen) and was then wiped out. The room-clear callback
+    -- is skipped for these types (GetClearCharge returns 0) so nothing is paid
+    -- twice; it only fires once, at the very end of the whole ambush.
+    local rtype = safe(function() return room:GetType() end)
+    local isBossRush = RoomType and RoomType.ROOM_BOSSRUSH and rtype == RoomType.ROOM_BOSSRUSH
+    local isChallenge = RoomType and RoomType.ROOM_CHALLENGE and rtype == RoomType.ROOM_CHALLENGE
+    if not isBossRush and not isChallenge then return end
+
+    local wave = safe(function() return Ambush.GetCurrentWave() end) or 0
+    local alive = safe(function() return room:GetAliveEnemiesCount() end) or 0
+    if wave > (self.ambushWave[roomKey] or 0) then
+        self.ambushWave[roomKey] = wave
+        self.ambushSeen[roomKey] = false
+    end
+    if alive > 0 then
+        self.ambushSeen[roomKey] = true
+    elseif self.ambushSeen[roomKey] then
+        self.ambushSeen[roomKey] = false
+        if not safe(function() return player:HasCollectible(ID_VOLT) end)
+            and self:CanAccumulateEnergy(player) then
+            self:AddEnergyRaw(player, isBossRush and 2 or 1)
+        end
     end
 end
 
@@ -3514,24 +3675,15 @@ function mod:IsShootHeld(player)
 end
 
 function mod:GetShootVector(player)
-    local actionDirs = {
-        { ButtonAction.ACTION_SHOOTLEFT, Vector(-1, 0) },
-        { ButtonAction.ACTION_SHOOTRIGHT, Vector(1, 0) },
-        { ButtonAction.ACTION_SHOOTUP, Vector(0, -1) },
-        { ButtonAction.ACTION_SHOOTDOWN, Vector(0, 1) },
-    }
-    local controllerIndex = safe(function() return player.ControllerIndex end) or 0
-    local dir = nil
-    for _, entry in ipairs(actionDirs) do
-        if safe(function() return Input.IsActionPressed(entry[1], controllerIndex) end) then
-            dir = dir and (dir + entry[2]) or entry[2]
-        end
-    end
+    -- Four-way only: the claw no longer accepts diagonal input, so a late
+    -- diagonal read must not slip past the aim. GetFireDirection is the
+    -- engine's own four-way facing and is what the attack should follow.
+    local dir = safe(function() return player:GetFireDirection() end)
     if not dir then return nil end
-    dir = dir:Normalized()
-    if dir:Length() < 0.01 then return nil end
-    if self:IsMirrorWorld() then dir = Vector(-dir.X, dir.Y) end
-    return dir
+    local v = DIRECTION_VECTOR[dir]
+    if not v then return nil end
+    if self:IsMirrorWorld() then v = Vector(-v.X, v.Y) end
+    return v
 end
 
 function mod:FireFamiliarClaws(owner, dir, count, knifeMode, damageMult)
@@ -4171,6 +4323,10 @@ function mod:UpdateNormalClaw(player, forcedDir, forcedMult)
     self:PlayClawSound()
 
     local count = self:GetClawAttackCount(player)
+    -- Multi-shot items no longer spawn extra claws: the count becomes a
+    -- damage multiplier on a single swing (Inner Eye = 3x damage, one claw).
+    if count > 1 then damageMult = damageMult * count end
+    count = 1
     self:AddLeadPencilAttacks(player, 1, dir)
     self:AddGreedEyeAttack(player, dir)
     local baseAngle = dir:GetAngleDegrees()
@@ -4338,6 +4494,9 @@ function mod:UpdateMomKnifeClaw(player, forcedDir, forcedMult)
     self:PlayClawSound()
 
     local count = self:GetClawAttackCount(player)
+    -- Same rule as UpdateNormalClaw: multi-shot becomes a damage multiplier.
+    if count > 1 then damageMult = damageMult * count end
+    count = 1
     self:AddLeadPencilAttacks(player, 1, dir)
     self:AddGreedEyeAttack(player, dir)
     local baseAngle = dir:GetAngleDegrees()
@@ -5422,18 +5581,9 @@ function mod:OnLaserInit(laser)
         return
     end
 
-    -- Tractor Beam's aiming laser is cosmetic; claw ignores the tractor pull.
-    if safe(function() return player:HasCollectible(397) end) then
-        local variant = safe(function() return laser.Variant end)
-        if variant == LaserVariant.TRACTOR_BEAM then
-            -- Never delete the beam entity: Tractor Beam recreates it every
-            -- frame, which caused flicker. Keep it alive but invisible.
-            safe(function() laser.Visible = false end)
-            safe(function() laser.CollisionDamage = 0 end)
-            safe(function() laser:SetColor(Color(0, 0, 0, 0), 0, 99999, true, false) end)
-            return
-        end
-    end
+    -- Tractor Beam's aiming laser is now rendered normally: the claw no longer
+    -- pretends to use the tractor pull, but hiding the beam looked broken, so
+    -- it is left visible and damage-free.
 
     if not safe(function() return player:HasCollectible(ID_BRIMSTONE) end) then return end
 
@@ -5455,9 +5605,9 @@ function mod:OnLaserUpdate(laser)
     end
     if not safe(function() return player:HasCollectible(397) end) then return end
     if safe(function() return laser.Variant end) ~= LaserVariant.TRACTOR_BEAM then return end
-    safe(function() laser.Visible = false end)
+    -- Rendered normally now; only stop it from dealing damage. The claw owns
+    -- the actual attack, so the beam is a pure aiming guide again.
     safe(function() laser.CollisionDamage = 0 end)
-    safe(function() laser:SetColor(Color(0, 0, 0, 0), 0, 99999, true, false) end)
 end
 
 -- ============================================================ PERF instrumentation (perf agent)
@@ -5465,7 +5615,8 @@ end
 -- 对玩法零影响；true 时只做计时与计数，不改变任何判定、伤害或生成逻辑。
 -- 计时源：REPENTOGON Isaac.GetNanoTime()（纳秒）。输出 [PERF] 行到 log.txt。
 -- 解析：python tools\perf_report.py；协议：PERF_MEASURE_PROTOCOL.md。
-local PERF_ENABLED = false
+-- 2026-12-07: 临时置 true 采集一轮正式游玩数据；采完请用 tools\perf_switch.ps1 -Off -Sync 关掉。
+local PERF_ENABLED = true
 
 local PERF = { armed = true, dead = false }
 do
@@ -5479,7 +5630,36 @@ do
     if PERF_ENABLED and not PERF.dead then
         local RING = 600          -- frame samples kept for percentiles (10 s @60fps)
         local FLUSH_EVERY = 300   -- emit one summary line every 5 s @60fps
-        local TOPN = 10
+        -- 16 instead of 10: ranking purely by total time drops functions whose
+        -- cost is a rare spike, which is exactly the failure mode we chase.
+        local TOPN = 16
+        -- Printed even when they do not make the top-N list.
+        local FOCUS = { "UpdateKnifeDots", "MeleeHitVolley", "MeleeHit",
+            "UpdateNormalClaw", "UpdateMomKnifeClaw", "UpdateLingeringClaws",
+            "RollClawProcs", "ApplyClawProcs", "SpawnOnHitTear",
+            "FinalizeVolleyDeadEye", "FireFamiliarClaws", "DoSwing" }
+        -- Gauges that explain a heavy tail: how many knife dots / lingering
+        -- zones are alive at the same time. Two # reads per update frame.
+        local gaugeDotsMax, gaugeLingerMax = 0, 0
+        local gaugeDotsSum, gaugeLingerSum, gaugeFrames = 0, 0, 0
+        -- Peak number of valid claw targets, sampled where the cache is rebuilt.
+        local gaugeTgtMax, gaugeRoomMax = 0, 0
+        -- Per-frame attribution. A 5 s bucket only tells us which function had
+        -- the worst single call somewhere in that window; when a frame stalls
+        -- for 150 ms we need to know what it was doing *in that frame*.
+        -- Costs one hash write per measured call plus a 3-way pick per frame.
+        local SLOW_NS = 40000000  -- a logic tick over 40 ms is a felt hitch
+        local frameDur, frameNames = {}, {}
+        local slowFrames = 0
+        local lastUpdDelta = 0
+        -- Wall-clock vs CPU-clock. Isaac.GetNanoTime() is wall time, so any
+        -- moment the OS deschedules the process (background streaming, a
+        -- video player, another game) is indistinguishable from slow Lua code.
+        -- os.clock() is process CPU time, so `wall - cpu` isolates that out:
+        -- a 15 ms "mod spike" with 0.3 ms of CPU burned was not our work.
+        local clockProbe = type(os.clock) == "function" and os.clock or nil
+        local prevCpu, lastCpuDelta = nil, 0
+        local cpuSum, cpuMax, cpuFrames, stallFrames = 0, 0, 0, 0
         local updRing, rndRing = {}, {}
         local updN, updI, rndN, rndI = 0, 0, 0, 0
         local buckets, stack = {}, {}
@@ -5545,6 +5725,15 @@ do
             b.selfNs = b.selfNs + selfDur
             b.calls = b.calls + 1
             if dur > b.maxNs then b.maxNs = dur end
+            -- Also accumulate into this frame's own attribution table.
+            local cur = frameDur[fr.name]
+            if cur then
+                frameDur[fr.name] = cur + dur
+            else
+                frameDur[fr.name] = dur
+                local fn = #frameNames + 1
+                frameNames[fn] = fr.name
+            end
             if depth > 0 then
                 local parent = stack[depth]
                 parent.child = parent.child + dur
@@ -5618,6 +5807,23 @@ do
             local rtype = safe(function() return Game():GetRoom():GetType() end) or -1
             parts[#parts + 1] = string.format("ents=%d stage=%d rtype=%d orphan=%d",
                 ents, stage, rtype, orphans)
+            -- Gauges: how many dots/zones are alive and how much of the room
+            -- scan is wasted. dots_max/linger_max are the peaks inside this
+            -- bucket; tgt_max/room_max are the peak valid-target and room
+            -- entity counts seen while the claw-target cache was rebuilt.
+            parts[#parts + 1] = string.format(
+                "dots_max=%d dots_avg=%.2f linger_max=%d linger_avg=%.2f tgt_max=%d room_max=%d slow=%d",
+                gaugeDotsMax,
+                gaugeFrames > 0 and (gaugeDotsSum / gaugeFrames) or 0,
+                gaugeLingerMax,
+                gaugeFrames > 0 and (gaugeLingerSum / gaugeFrames) or 0,
+                gaugeTgtMax, gaugeRoomMax, slowFrames)
+            -- cpu_avg vs upd_avg separates "our Lua burned CPU" from
+            -- "the process was not on a core". stall = ticks where wall time
+            -- exceeded CPU time by more than 5 ms.
+            parts[#parts + 1] = string.format("cpu_avg=%.3f cpu_max=%.3f stall=%d",
+                cpuFrames > 0 and (cpuSum / cpuFrames / 1e6) or 0,
+                cpuMax / 1e6, stallFrames)
             local list = {}
             for name, b in pairs(buckets) do
                 if name ~= "postupdate" and b.calls > 0 then
@@ -5626,17 +5832,36 @@ do
             end
             table.sort(list, function(x, y) return x.b.total > y.b.total end)
             local shown = math.min(#list, TOPN)
+            local shownSet = {}
             for i = 1, shown do
                 local it = list[i]
+                shownSet[it.name] = true
                 parts[#parts + 1] = string.format("| %s tot=%.3f self=%.3f n=%.2f max=%.3f", it.name,
                     it.b.total / frames / 1e6, it.b.selfNs / frames / 1e6,
                     it.b.calls / frames, it.b.maxNs / 1e6)
+            end
+            -- Functions we care about even when they rank below the top-N cut:
+            -- a rare spike has a tiny total, so ranking alone would hide it.
+            for i = 1, #FOCUS do
+                local name = FOCUS[i]
+                local b = buckets[name]
+                if b and b.calls > 0 and not shownSet[name] then
+                    parts[#parts + 1] = string.format("| %s tot=%.3f self=%.3f n=%.2f max=%.3f", name,
+                        b.total / frames / 1e6, b.selfNs / frames / 1e6,
+                        b.calls / frames, b.maxNs / 1e6)
+                end
             end
             Isaac.DebugString(table.concat(parts, " "))
             buckets = {}
             frames = 0
             updN, updI, rndN, rndI = 0, 0, 0, 0
             allocSum, allocSpikes = 0, 0
+            gaugeDotsMax, gaugeLingerMax = 0, 0
+            gaugeDotsSum, gaugeLingerSum, gaugeFrames = 0, 0, 0
+            gaugeTgtMax, gaugeRoomMax = 0, 0
+            slowFrames = 0
+            prevCpu, lastCpuDelta = nil, 0
+            cpuSum, cpuMax, cpuFrames, stallFrames = 0, 0, 0, 0
             gcPrev = nil
             if gcProbe then gcPrev = gcProbe("count") end
         end
@@ -5648,6 +5873,12 @@ do
             updN, updI, rndN, rndI = 0, 0, 0, 0
             allocSum, allocSpikes = 0, 0
             lastUpd, lastRnd = nil, nil
+            gaugeDotsMax, gaugeLingerMax = 0, 0
+            gaugeDotsSum, gaugeLingerSum, gaugeFrames = 0, 0, 0
+            gaugeTgtMax, gaugeRoomMax = 0, 0
+            slowFrames = 0
+            prevCpu, lastCpuDelta = nil, 0
+            cpuSum, cpuMax, cpuFrames, stallFrames = 0, 0, 0, 0
             gcPrev = nil
             if gcProbe then gcPrev = gcProbe("count") end
             safe(function()
@@ -5694,13 +5925,42 @@ do
                 end
             end
             if not PERF.armed then return end
-            if depth ~= 0 then depth = 0 end -- self-heal a leaked scope
+            if depth ~= 0 then
+                -- self-heal a leaked scope, and drop the half-filled frame
+                -- attribution that the leak would otherwise carry over.
+                depth = 0
+                for i = #frameNames, 1, -1 do
+                    frameDur[frameNames[i]] = nil
+                    frameNames[i] = nil
+                end
+            end
             local t = gnt()
             if lastUpd then
                 local d = t - lastUpd
-                if d > 0 and d < 200000000 then pushUpd(d) end
+                if d > 0 and d < 200000000 then
+                    pushUpd(d)
+                    lastUpdDelta = d
+                end
             end
             lastUpd = t
+            if clockProbe then
+                local c = clockProbe()
+                if prevCpu then
+                    local dc = (c - prevCpu) * 1e9
+                    if dc >= 0 and dc < 2e9 then
+                        lastCpuDelta = dc
+                        cpuSum = cpuSum + dc
+                        cpuFrames = cpuFrames + 1
+                        if dc > cpuMax then cpuMax = dc end
+                        -- Wall time far above CPU time means we were not on a
+                        -- core for that part of the tick.
+                        if lastUpdDelta - dc > 5000000 then
+                            stallFrames = stallFrames + 1
+                        end
+                    end
+                end
+                prevCpu = c
+            end
             if gcProbe then
                 local kb = gcProbe("count")
                 if gcPrev then
@@ -5711,12 +5971,66 @@ do
                 gcPrev = kb
             end
             frames = frames + 1
+            -- Gauge sampling: # on a plain array is O(1); this runs twice a
+            -- frame and is what tells us whether dots/zones pile up.
+            local kd = mod.knifeDots
+            local nd = (kd and #kd) or 0
+            if nd > gaugeDotsMax then gaugeDotsMax = nd end
+            gaugeDotsSum = gaugeDotsSum + nd
+            local lc = mod.lingeringClaws
+            local nl = (lc and #lc) or 0
+            if nl > gaugeLingerMax then gaugeLingerMax = nl end
+            gaugeLingerSum = gaugeLingerSum + nl
+            gaugeFrames = gaugeFrames + 1
+            local tc = mod.clawTargetCount
+            if tc and tc > gaugeTgtMax then gaugeTgtMax = tc end
+            local rc = mod.roomEntityCount
+            if rc and rc > gaugeRoomMax then gaugeRoomMax = rc end
             enter("postupdate")
         end
 
         local function onUpdateEnd()
             if PERF.dead or depth == 0 then return end
             leave()
+            -- Frame attribution: emit one line per stalled frame naming the
+            -- functions that owned it. The gate is the WALL interval between
+            -- ticks, not the instrumented callback span: a 186 ms stall caused
+            -- by the OS descheduling us must still be recorded (with cb≈0 as
+            -- proof it was not ours). `postupdate` is the callback total.
+            if PERF.armed and #frameNames > 0 then
+                local total = frameDur.postupdate or 0
+                if lastUpdDelta > SLOW_NS then
+                    local n1, d1, n2, d2, n3, d3 = false, 0, false, 0, false, 0
+                    for i = 1, #frameNames do
+                        local name = frameNames[i]
+                        if name ~= "postupdate" then
+                            local v = frameDur[name]
+                            if v > d1 then
+                                n3, d3, n2, d2, n1, d1 = n2, d2, n1, d1, name, v
+                            elseif v > d2 then
+                                n3, d3, n2, d2 = n2, d2, name, v
+                            elseif v > d3 then
+                                n3, d3 = name, v
+                            end
+                        end
+                    end
+                    slowFrames = slowFrames + 1
+                    local txt = {}
+                    if n1 then txt[#txt + 1] = string.format("%s=%.1f", n1, d1 / 1e6) end
+                    if n2 then txt[#txt + 1] = string.format("%s=%.1f", n2, d2 / 1e6) end
+                    if n3 then txt[#txt + 1] = string.format("%s=%.1f", n3, d3 / 1e6) end
+                    local line = string.format(
+                        "[PERF] slow tag=%s t=%.1f frame=%.1f cpu=%.1f cb=%.1f wait=%.1f parts=%s",
+                        curTag, (gnt() - startedNs) / 1e9, lastUpdDelta / 1e6,
+                        lastCpuDelta / 1e6, total / 1e6,
+                        (lastUpdDelta - lastCpuDelta) / 1e6, table.concat(txt, ","))
+                    safe(function() Isaac.DebugString(line) end)
+                end
+                for i = #frameNames, 1, -1 do
+                    frameDur[frameNames[i]] = nil
+                    frameNames[i] = nil
+                end
+            end
             if PERF.armed and frames > 0 and (frames % FLUSH_EVERY) == 0 then
                 local ok = pcall(flush)
                 if not ok then reportError("flush") end
@@ -6004,6 +6318,14 @@ mod:AddCallback(ModCallbacks.MC_POST_FIRE_KNIFE, function(_, knife) mod:OnFireKn
 mod:AddCallback(ModCallbacks.MC_POST_KNIFE_INIT, function(_, knife) mod:OnKnifeInitOrUpdate(knife) end)
 mod:AddCallback(ModCallbacks.MC_POST_KNIFE_UPDATE, function(_, knife) mod:OnKnifeInitOrUpdate(knife) end)
 mod:AddCallback(ModCallbacks.MC_POST_EFFECT_UPDATE, function(_, eff) mod:OnEffectUpdate(eff) end)
+-- Sad Bombs ring: REPENTOGON's explosion-damage hook carries the bomb as
+-- Source. Guarded because the callback only exists on REPENTOGON 1.1.2+.
+if ModCallbacks.MC_PRE_BOMB_DAMAGE then
+    mod:AddCallback(ModCallbacks.MC_PRE_BOMB_DAMAGE,
+        function(_, pos, damage, radius, lineCheck, source)
+            mod:OnBombDamage(pos, source)
+        end)
+end
 mod:AddCallback(ModCallbacks.MC_USE_ITEM, function(_, itemId, rng, player, flags, slot, data) mod:OnUseItem(itemId, rng, player, flags, slot, data) end)
 if ModCallbacks.MC_USE_CARD then
     mod:AddCallback(ModCallbacks.MC_USE_CARD, function(_, card, player) mod:OnUseCard(card, player) end)
