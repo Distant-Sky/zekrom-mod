@@ -2584,7 +2584,6 @@ function mod:ClawFromFamiliar(owner, familiar, tear, dirOverride)
         dir = v and v:Length() > 0.01 and v:Normalized()
             or DIRECTION_VECTOR[safe(function() return owner:GetFireDirection() end)] or Vector(0, 1)
     end
-    if self:IsMirrorWorld() then dir = Vector(-dir.X, dir.Y) end
     local reach = self:GetReach(owner)
     local scale = self:GetFamiliarClawScale(familiar)
     local dmg = self:GetClawBaseDamage(owner) * scale
@@ -3675,15 +3674,30 @@ function mod:IsShootHeld(player)
 end
 
 function mod:GetShootVector(player)
-    -- Four-way only: the claw no longer accepts diagonal input, so a late
-    -- diagonal read must not slip past the aim. GetFireDirection is the
-    -- engine's own four-way facing and is what the attack should follow.
-    local dir = safe(function() return player:GetFireDirection() end)
+    -- Tractor Beam (c397) forces four-way aiming; without it the claw keeps
+    -- the original eight-way button vector (diagonals allowed).
+    if safe(function() return player:HasCollectible(397) end) == true then
+        local dir = safe(function() return player:GetFireDirection() end)
+        if not dir then return nil end
+        return DIRECTION_VECTOR[dir]
+    end
+    local actionDirs = {
+        { ButtonAction.ACTION_SHOOTLEFT, Vector(-1, 0) },
+        { ButtonAction.ACTION_SHOOTRIGHT, Vector(1, 0) },
+        { ButtonAction.ACTION_SHOOTUP, Vector(0, -1) },
+        { ButtonAction.ACTION_SHOOTDOWN, Vector(0, 1) },
+    }
+    local controllerIndex = safe(function() return player.ControllerIndex end) or 0
+    local dir = nil
+    for _, entry in ipairs(actionDirs) do
+        if safe(function() return Input.IsActionPressed(entry[1], controllerIndex) end) then
+            dir = dir and (dir + entry[2]) or entry[2]
+        end
+    end
     if not dir then return nil end
-    local v = DIRECTION_VECTOR[dir]
-    if not v then return nil end
-    if self:IsMirrorWorld() then v = Vector(-v.X, v.Y) end
-    return v
+    dir = dir:Normalized()
+    if dir:Length() < 0.01 then return nil end
+    return dir
 end
 
 function mod:FireFamiliarClaws(owner, dir, count, knifeMode, damageMult)
@@ -4288,7 +4302,6 @@ function mod:GetCrosshairDir(player)
             local d = ent.Position - player.Position
             if d:Length() >= 0.01 then
                 d = d:Normalized()
-                if self:IsMirrorWorld() then d = Vector(-d.X, d.Y) end
                 return d
             end
         end
@@ -4323,10 +4336,12 @@ function mod:UpdateNormalClaw(player, forcedDir, forcedMult)
     self:PlayClawSound()
 
     local count = self:GetClawAttackCount(player)
-    -- Multi-shot items no longer spawn extra claws: the count becomes a
-    -- damage multiplier on a single swing (Inner Eye = 3x damage, one claw).
-    if count > 1 then damageMult = damageMult * count end
-    count = 1
+    -- Tractor Beam converts multi-shot into a damage multiplier; without it
+    -- the claw keeps spawning one claw per shot.
+    if safe(function() return player:HasCollectible(397) end) == true then
+        if count > 1 then damageMult = damageMult * count end
+        count = 1
+    end
     self:AddLeadPencilAttacks(player, 1, dir)
     self:AddGreedEyeAttack(player, dir)
     local baseAngle = dir:GetAngleDegrees()
@@ -4494,9 +4509,12 @@ function mod:UpdateMomKnifeClaw(player, forcedDir, forcedMult)
     self:PlayClawSound()
 
     local count = self:GetClawAttackCount(player)
-    -- Same rule as UpdateNormalClaw: multi-shot becomes a damage multiplier.
-    if count > 1 then damageMult = damageMult * count end
-    count = 1
+    -- Same rule as UpdateNormalClaw: Tractor Beam converts multi-shot into a
+    -- damage multiplier; without it the claw keeps spawning one claw per shot.
+    if safe(function() return player:HasCollectible(397) end) == true then
+        if count > 1 then damageMult = damageMult * count end
+        count = 1
+    end
     self:AddLeadPencilAttacks(player, 1, dir)
     self:AddGreedEyeAttack(player, dir)
     local baseAngle = dir:GetAngleDegrees()
