@@ -1,13 +1,16 @@
 --[[
 ================================================================================
  Zekrom (捷克罗姆) — The Binding of Isaac: Repentance+
- Requires REPENTOGON for a few extended attributes, every use is pcall-guarded.
+ Requires REPENTOGON.
 
- Art assets (PNG / ANM2 / XML layouts) are used verbatim from resources.zip.
+ 0.10.8 draws the Mega Mush giant from the ordinary Zekrom sheet upscaled 2x,
+ triples the claw range while the effect lasts, and keeps the shield off the
+ Mega Mush invincibility.
 ================================================================================
 ]]
 
 local mod = RegisterMod("Zekrom", 1)
+mod.VERSION = "0.10.8"
 
 -- ============================================================ constants
 local ZEKROM_NAME   = "Zekrom"
@@ -159,11 +162,16 @@ local PICKUP_BATTERY  = 90 -- PickupVariant.PICKUP_LIL_BATTERY (all battery pick
 -- Collect animation for batteries / charged keys. The pickup flies to the
 -- owner and shrinks for a few frames instead of vanishing on the spot; the
 -- charge is settled when the animation ends so the swing matches the number.
-local COLLECT_FRAMES = 8
-local COLLECT_PULL   = 0.35
-local COLLECT_SHRINK = 0.8
 local RUNTIME_COSTUME_FIX = false -- body is rendered from the anm2
-local DRAW_ANM2 = "gfx/characters/costume_zekrom.anm2"
+local DRAW_ANM2 = "gfx/characters/zekrom_body.anm2"
+-- The giant form draws the same animations from a 2x EPX upscale of the body
+-- sheet (tools/make_giant_atlas.py), so it samples a denser source instead of
+-- pixel-doubling the native cells.
+local GIANT_ANM2 = "gfx/characters/zekrom_body_hd.anm2"
+local GIANT_SHEET_FACTOR = 2
+local GIANT_SCALE = 2.5       -- on-screen size of the body relative to normal
+local MEGA_MUSH_ID = 625
+local MEGA_RANGE_MULT = 3     -- claw reach while Mega Mush is active
 local HAVE_ANIM = {}
 for _, d in ipairs({ "Down", "Up", "Left", "Right" }) do
     HAVE_ANIM["Head" .. d] = true
@@ -202,9 +210,6 @@ mod.startEnergy   = 0
 mod.energyApplied = {}
 mod.lastSavedEnergy = nil
 mod.lastKnownEnergy = 0
-mod.activeTotalSeen = {}
-mod.bumChargeGuard = {}
-mod.collecting    = {}   -- [ptrHash] = collect animation state
 mod.voltDamage    = {}   -- [controller] = accumulated 4.5 Volt damage
 mod.voltThreshold = {}
 mod.clearRoom     = nil
@@ -265,7 +270,6 @@ mod.curseEye      = {}
 mod.curseEyeQueue = {}
 mod.curseEyeLastDir = {}
 mod.hourglassReset = {}
-mod.pendingRoomCharge = {}
 mod.pendingBulbRefresh = {}
 mod.pendingOneShotCharge = {}
 mod.ambushWave = {}      -- [cid] = last challenge/boss-rush wave number seen
@@ -281,7 +285,6 @@ mod.clawSoundId = nil
 mod.cameraShootHeld = {}
 mod.trisagionMode = {}
 mod.bodyFrame     = {}
-mod.renderTick    = 0
 mod.renderDrawn   = {}
 mod.transitionBodyFrame = {}
 mod.bodyDrawnFrame = {}
@@ -298,7 +301,6 @@ mod.hurtUntil     = {}
 mod.fusionEnsured = {}
 mod.cosmeticTick  = {}
 mod.rings         = {}   -- [controller] = {pos, radius, untilFrame}
-mod.swingState    = {}   -- [ptrHash]  = {frames}
 mod.runSerial     = 0
 
 -- ============================================================ helpers
@@ -364,14 +366,6 @@ local function getBatteryCharge(player, slot)
     local desc = safe(function() return player:GetActiveItemDesc(slot) end)
     local n = desc and safe(function() return desc.BatteryCharge end)
     return n or 0
-end
-
-local function setBatteryCharge(player, slot, value)
-    if not safe(function() return player:HasCollectible(63) end) then return false end
-    local desc = safe(function() return player:GetActiveItemDesc(slot) end)
-    if not desc then return false end
-    local ok = pcall(function() desc.BatteryCharge = value end)
-    return ok
 end
 
 local function getDescMaxCharge(player, slot)
@@ -444,13 +438,16 @@ function mod:HasC531FireRateRemoval(player)
         or safe(function() return player:HasCollectible(229) end) == true
 end
 
-function mod:HasClawOverride(player)
+local overrideItems = { 678, 52, 168, 118, 329 }
+function mod:HasClawOverride(player, hasSword)
     if not player then return false end
     -- Spirit Sword overrides Dr. Fetus: holding both suppresses the Fetus
     -- attack, and the claw is what replaces it. Letting the Fetus flag win
     -- would leave the player with neither the Fetus tear nor the claw.
-    local hasSword = safe(function() return player:HasCollectible(ID_SPIRIT_SWORD) end) == true
-    for _, id in ipairs({ 678, 52, 168, 118, 329 }) do
+    if hasSword == nil then
+        hasSword = safe(function() return player:HasCollectible(ID_SPIRIT_SWORD) end) == true
+    end
+    for _, id in ipairs(overrideItems) do
         if id == 52 and hasSword then
             -- covered by Spirit Sword, skip
         elseif safe(function() return player:HasCollectible(id) end) then
@@ -534,19 +531,15 @@ function mod:GetBulbCharge(player)
     return self:GetBatteryCharge(player)
 end
 
--- Cap is only open when there is no main active, or the main active is full
--- (normal charge and The Battery's extra charge both full).
+-- One source of truth for both the gameplay cap and the two HUD banks.
+function mod:GetEnergyLayout(player)
+    local cells = 6 + 4 * math.max(0, self:CountBatteryItems(player) or 0)
+    return cells, self:HasBirthright(player) and 2 or 1
+end
+
 function mod:GetEnergyCap(player)
-    -- Locked cap: 6 + 4*x, or 12 + 8*x with Birthright. The base was 8 until
-    -- the 2026-12-07 balance pass: at 8 energy the claw matched Azazel's DPS,
-    -- so a cap of 6 guarantees the character can never reach that plateau
-    -- without a battery item.
-    -- Charging an active only spends energy; it never changes the cap.
-    local x = math.max(0, self:CountBatteryItems(player) or 0)
-    if self:HasBirthright(player) then
-        return 12 + 8 * x
-    end
-    return 6 + 4 * x
+    local cells, rows = self:GetEnergyLayout(player)
+    return cells * rows
 end
 
 function mod:GetSize(player)
@@ -768,11 +761,11 @@ function mod:AddChargeGain(player, amount, source)
     if not player or not amount or amount <= 0 then return end
     local gainKey = cid(player)
     local gainFrame = (Game() and Game():GetFrameCount()) or 0
-    if self.lastChargeGainFrame[gainKey] == gainFrame then
+    if source == "volt" and self.lastChargeGainFrame[gainKey] == gainFrame then
         self:Log("charge gain skipped duplicate frame source=" .. tostring(source))
         return
     end
-    self.lastChargeGainFrame[gainKey] = gainFrame
+    if source == "volt" then self.lastChargeGainFrame[gainKey] = gainFrame end
 
     if self:HasBirthright(player) then amount = amount * 2 end
     local requested = amount
@@ -854,33 +847,6 @@ function mod:AddChargeToSlot(player, slot, amount)
     self:QueueBulbRefresh(player)
 end
 
-function mod:SyncEnergyToCharge(player)
-    local item = self:GetMainActive(player)
-    if item == 0 then return end
-    local slot = ActiveSlot and ActiveSlot.SLOT_PRIMARY or 0
-    local base = self:GetBaseMaxCharge(player, slot)
-    if base <= 0 then return end
-    local normal = getCharge(player, slot)
-    if normal >= base then return end
-    local key = cid(player)
-    local e = self.energy[key] or 0
-    if e <= 0 then return end
-    local timed = self:IsTimedActive(player, slot)
-    local maxTotal = self:GetActiveTotalMax(player, slot)
-    local total = self:GetActiveTotal(player, slot)
-    local addRaw = base - normal
-    local use = timed and 1 or math.min(e, addRaw)
-    if use <= 0 then return end
-    local add = timed and addRaw or use * unit
-    safe(function() player:SetActiveCharge(math.min(maxTotal, total + add), slot) end)
-    local gained = math.max(0, getCharge(player, slot) - normal)
-    local used = timed and ((gained > 0) and 1 or 0) or math.min(use, gained)
-    if used > 0 then
-        self.energy[key] = e - used
-        self:QueueBulbRefresh(player)
-    end
-end
-
 function mod:QueueBulbRefresh(player)
     if not player then return end
     self.pendingBulbRefresh[cid(player)] = true
@@ -911,7 +877,8 @@ function mod:GetBatteryIds()
     local cfg = safe(function() return Isaac.GetItemConfig() end)
     local tag = (ItemConfig and ItemConfig.TAG_BATTERY) or 16
     if cfg then
-        for id = 1, 800 do
+        local maxId = safe(function() return cfg:GetCollectibles().Size - 1 end) or 800
+        for id = 1, maxId do
             local item = safe(function() return cfg:GetCollectible(id) end)
             if item then
                 local has = safe(function() return item:HasTags(tag) end)
@@ -933,7 +900,8 @@ function mod:GetBatteryTrinketIds()
     local cfg = safe(function() return Isaac.GetItemConfig() end)
     local tag = (ItemConfig and ItemConfig.TAG_BATTERY) or 16
     if cfg then
-        for id = 1, 200 do
+        local maxId = safe(function() return cfg:GetTrinkets().Size - 1 end) or 200
+        for id = 1, maxId do
             local trinket = safe(function() return cfg:GetTrinket(id) end)
             if trinket and safe(function() return trinket:HasTags(tag) end) then
                 ids[#ids + 1] = id
@@ -956,11 +924,7 @@ function mod:CountBatteryItems(player)
     if cfg then
         for _, id in ipairs(self:GetBatteryIds()) do
             local n = safe(function() return player:GetCollectibleNum(id) end) or 0
-            if n > 0 then
-                local item = safe(function() return cfg:GetCollectible(id) end)
-                local has = item and safe(function() return item:HasTags((ItemConfig and ItemConfig.TAG_BATTERY) or 16) end)
-                if has then count = count + n end
-            end
+            if n > 0 then count = count + n end
         end
     end
     for _, id in ipairs(self:GetBatteryTrinketIds()) do
@@ -1051,7 +1015,14 @@ function mod:OnEvaluateCache(player, flag)
         -- Character's innate 0.8x attack modifier. It multiplies with item
         -- damage multipliers instead of being added to them. Birthright does
         -- not change this formula; it only doubles energy cap/gains.
-        local target = (base + 0.2 * stacks) * mult * 0.8
+        -- Single-eye items (155 The Peeper, 731 Stye) share one multiplier
+        -- zone: they add together and multiply the rest of the damage chain.
+        -- Applied to player.Damage so the stat panel reflects it too; the claw
+        -- reads player.Damage, so it inherits the same multiplier once.
+        local eyeMult = 1.0
+        if safe(function() return player:HasCollectible(155) end) then eyeMult = eyeMult + 0.17 end
+        if safe(function() return player:HasCollectible(731) end) then eyeMult = eyeMult + 0.14 end
+        local target = (base + 0.2 * stacks) * mult * 0.8 * eyeMult
         if safe(function() return player:HasCollectible(ID_SPIRIT_SWORD) end) then
             target = target + 3.5
         end
@@ -1251,6 +1222,13 @@ function mod:GetReach(player)
     -- Final hit distance (reach + 25) is floored at 60 px = 1.5 tiles,
     -- which is roughly the old 3.5-range feel.
     if reach + 25 < 60 then reach = MIN_REACH end
+    -- Mega Mush triples the claw reach for as long as its effect is active.
+    -- The swing visual, the hit test and the damage zone all read this value,
+    -- so the whole swing grows with it.
+    local effects = safe(function() return player:GetEffects() end)
+    if effects and safe(function() return effects:HasCollectibleEffect(MEGA_MUSH_ID) end) == true then
+        reach = reach * MEGA_RANGE_MULT
+    end
     return reach
 end
 
@@ -1279,13 +1257,6 @@ function mod:GetClawHitPoint(ent, origin, rx, ry)
     return pos + Vector(ux, uy) * rdir
 end
 
-local function aimDirection(player, tear)
-    local v = safe(function() return tear.Velocity end)
-    if v and v:Length() > 0.01 then return v:Normalized() end
-    local dir = safe(function() return player:GetFireDirection() end)
-    return DIRECTION_VECTOR[dir] or Vector(0, 1)
-end
-
 function mod:HasMawRing(player)
     return safe(function() return player:HasCollectible(ID_MAW) end) == true
         or safe(function() return player:HasCollectible(ID_ATHAME) end) == true
@@ -1303,6 +1274,23 @@ function mod:SpawnMawRing(player, reach)
     local dist = math.max(60, reach or 70) + 25
     safe(function() ring.MaxDistance = dist end)
     safe(function() ring.Radius = 12 end)
+end
+
+function mod:IsHoldingAttackItem(player)
+    if safe(function() return player:IsHoldingItem() end) then return true end
+    local sprite = player:GetSprite()
+    local function isLift(name)
+        name = (name or ""):lower()
+        return name == "liftitem" or name == "holditem"
+            or name == "pickup" or name == "pickup_online" or name:find("^pickupwalk") ~= nil
+    end
+    return sprite and (isLift(sprite:GetAnimation())
+        or isLift(safe(function() return sprite:GetOverlayAnimation() end)))
+end
+
+function mod:HoldBlocksClaw(player)
+    return player:GetData().zkHoldingClawFrame == Game():GetFrameCount()
+        or self:IsHoldingAttackItem(player)
 end
 
 function mod:UpdateMawCharge(player)
@@ -1333,43 +1321,199 @@ function mod:UpdateMawCharge(player)
 end
 
 
-function mod:SpawnSwing(player, dir, reach, origin)
-    if not swingVariant then self:ResolveTypes() end
-    if not swingVariant then return end
-    -- Match the visual arc to the real hit range (reach + 25). The 128x128
-    -- swing sheet has its pivot at the center, so a scale of range/128 and a
-    -- center at range/2 makes the effect span exactly from the player to the
-    -- hit boundary.
-    local hitRange = reach + 25
-    local pos = (origin or player.Position) + dir * (hitRange * 0.5)
-    local eff = safe(function()
+-- Fusion Bolt effects use engine-managed entities. Claws share the player render pass.
+function mod:SpawnFlux(player, name, pos, sx, sy, angle, opacity)
+    if not swingVariant or swingVariant <= 0 then self:ResolveTypes() end
+    if not swingVariant or swingVariant <= 0 then return end
+    local fx = safe(function()
         return Isaac.Spawn(EntityType.ENTITY_EFFECT, swingVariant, 0, pos, Vector.Zero, player)
     end)
-    if not eff then return end
-    safe(function() eff.DepthOffset = -1000 end)
-    local spr = safe(function() return eff:GetSprite() end)
-    if spr then
-        safe(function() spr:Play("Swing", true) end)
-        local angle = dir:GetAngleDegrees() + 90
-        safe(function() spr.Rotation = angle end)
-        -- Rotation alone orients the swing; mirroring X here made a left swing
-        -- use the right-facing artwork again.
-        safe(function() spr.Scale = Vector(hitRange / 128.0, hitRange / 128.0) end)
-        safe(function() spr.FlipX = false end)
+    if not fx then return end
+    local sprite = safe(function()
+        fx.CollisionDamage = 0
+        fx.DepthOffset = (name == "Strike" or name == "Link") and 20 or -1000
+        local spr = fx:GetSprite()
+        spr:Play(name, true)
+        spr.Scale = Vector(sx, sy or sx)
+        spr.FlipX = false
+        spr.Rotation = angle or 0
+        spr.PlaybackSpeed = 1
+        spr.Color = Color(1, 1, 1, opacity or 1)
+        return spr
+    end)
+    if not sprite then safe(function() fx:Remove() end) end
+    return sprite
+end
+
+-- Screen pixels per world unit, independent of camera translation.
+local function fluxScale(pos)
+    return safe(function()
+        return (Isaac.WorldToScreen(pos + Vector(100,0)) - Isaac.WorldToScreen(pos)):Length() / 100
+    end) or 0.65
+end
+
+local gestures = "gfx/characters/gestures.anm2"
+
+function mod:ClawColor(p,alpha)
+    local c=safe(function() return p.TearColor end)
+    if c and (c.R~=1 or c.G~=1 or c.B~=1 or (c.RO or 0)~=0 or (c.GO or 0)~=0 or (c.BO or 0)~=0) then
+        return Color(c.R,c.G,c.B,alpha,c.RO or 0,c.GO or 0,c.BO or 0)
     end
-    local alpha = math.max(0.4, math.min(1.0, 1.0 - (hitRange - 160) / 600))
-    safe(function() eff:SetColor(Color(0.75, 0.9, 1.0, alpha), 0, 99999, true, true) end)
-    local anti = self:HasAntiGravity(player)
-    self.swingState[GetPtrHash(eff)] = { frames = 0, life = anti and 54 or 24, linger = anti }
+    if p:HasCollectible(3) then return Color(.8,.4,1,alpha,.34,0,.12) end
+    if p:HasCollectible(103) or p:HasCollectible(149) then return Color(.5,1,.35,alpha,.18,.25,0) end
+    if p:HasCollectible(132) then return Color(1,.25,.28,alpha,.7,0,0) end
+    return Color(1,1,1,alpha)
+end
+
+function mod:Contact(p,enemy,pos)
+    local now=Game():GetFrameCount()
+    local d=p:GetData()
+    local hits=d.zkHits or {}
+    d.zkHits=hits
+    for i=#hits,1,-1 do
+        local age=now-hits[i].time
+        if age>=4 or age<0 then table.remove(hits,i)
+        elseif hits[i].id==enemy.InitSeed or (hits[i].pos-pos):Length()<14 then return end
+    end
+    if #hits<4 then hits[#hits+1]={time=now,id=enemy.InitSeed,pos=pos} end
+end
+
+function mod:Gesture(name,frame,pos,scale,color)
+    if not self:EnsureDrawSprite("detail",gestures) then return end
+    local s=self.drawSprites.detail
+    s:SetFrame(name,frame)
+    s.Scale=Vector(scale,scale)
+    s.Color=color or Color(1,1,1,1)
+    s:Render(pos,Vector.Zero,Vector.Zero)
+    return true
+end
+
+function mod:Details(p,anim,now,pos,scale,mega)
+    local d=p:GetData()
+    local dir=anim:match("Left") or anim:match("Right") or anim:match("Up$") or anim:match("^Head(Up)") or "Down"
+    local j=math.floor(now/4)%4
+    if d.zkBattery and not mega then
+        self:Gesture("Core"..dir,j,pos,scale,Color(1,1,1,.64+.12*math.sin(now*.25)))
+    end
+    if d.zkLadder and not mega and now%18<8 then
+        self:Gesture("Arc",math.floor(now%18/2),pos,scale,Color(1,1,1,.52))
+    end
+    if d.zkHits then
+        for i=#d.zkHits,1,-1 do
+            local h=d.zkHits[i]
+            local age=now-h.time
+            if age>=0 and age<4 then
+                self:Gesture("Spark",age,Isaac.WorldToScreen(h.pos)-Vector(0,6),1,self:ClawColor(p,.86-age*.19))
+            else table.remove(d.zkHits,i) end
+        end
+    end
+end
+
+function mod:MouthShot(p,v)
+    if not p or not self:IsZekrom(p) or not self:HasClawOverride(p) then return end
+    local d=p:GetData()
+    local t=Game():GetFrameCount()
+    if not d.zkFire or t-d.zkFire>5 or d.zkFire>t then d.zkOpen=t end
+    d.zkFire=t
+    if v and v:Length()>.01 then d.zkDir=dirName(v) end
+end
+
+function mod:UpdateExpression(p)
+    local d=p:GetData()
+    d.zkBattery=p:HasCollectible(ID_BATTERY)
+    d.zkLadder=p:HasCollectible(ID_JACOBS_LADDER)
+    d.zkPose=nil
+    local key,now=cid(p),Game():GetFrameCount()
+    if self:HasClawOverride(p) then
+        local v=self:GetCrosshairDir(p) or self:GetShootVector(p)
+        if v then d.zkDir=dirName(v) end
+        local dir=d.zkDir or "Down"
+        local q=safe(function()
+            local w=p:GetWeapon(1)
+            return w:GetCharge()/math.max(.001,w:GetMaxCharge())
+        end) or 0
+        local age=now-(d.zkFire or -100)
+        if age>=0 and age<6 then
+            -- The original directional Charge cells 0..9 contain the open jaw.
+            local elapsed=math.max(0,now-(d.zkOpen or now))
+            d.zkPose={"Head"..dir.."Charge",elapsed%10}
+        elseif v or q>0 then
+            d.zkHeld=d.zkHeld or now
+            local progress=q>0 and q or (now-d.zkHeld)/math.max(4,3*(p.MaxFireDelay+1))
+            d.zkPose={"Puff"..dir,math.min(5,math.max(0,math.floor(progress*6)))}
+        else d.zkHeld=nil end
+        return
+    end
+    d.zkFire,d.zkHeld=nil,nil
+    local eye=self.curseEye[key]
+    local state=eye or (not self.curseEyeQueue[key] and self.choc[key])
+    if not state or not state.start or not state.dir then return end
+    local t=self:GetChocolateT(p)
+    if t>=30 then return end
+    local duration=eye and math.max(1,math.floor(2/t*60)) or 2*math.max(1,math.floor(75/t))
+    local f=math.max(0,math.min(1,(now-state.start)/duration))
+    d.zkPose={"Lift"..dirName(state.dir),math.floor(f*11),f==1}
+end
+
+function mod:Expression(p,name,frame,now)
+    local n=(name or ""):lower()
+    local tick = math.max(0, frame)
+    if n == "pickup_online" then return "HoldOnline", math.min(74, tick) end
+    if n == "pickup" then return "Hold", math.min(41, tick) end
+    if n == "liftitem" then return "LiftItem", math.min(8, tick) end
+    if n:find("^pickupwalk") or n == "holditem" then return "HoldItem", 0 end
+    if n:find("happy") or n:find("thumbsup") then return "Happy", math.min(23, tick) end
+    if n:find("sad") or n:find("thumbsdown") then return "Sad", math.min(26, tick) end
+    local pose=p:GetData().zkPose
+    if pose then
+        local pulse=pose[3] and (.5+.5*math.cos(now*math.pi/4))
+        return pose[1],pose[2],pulse and Color(1,1-.55*pulse,1-.55*pulse,1,.54*pulse,0,0)
+    end
+end
+
+function mod:DrawStone(e,offset,tear)
+    if not e.Visible or self:EndingGuardActive() then return end
+    local owner
+    if tear then
+        local src=e.SpawnerEntity or e.Parent
+        if not src then return end
+        owner=src:ToPlayer() or self:FindFamiliarOwner(src:ToFamiliar())
+    else owner=self:FindFamiliarOwner(e) end
+    if not owner or not self:IsZekrom(owner) then return end
+    local pos=Isaac.WorldToScreen(e.Position)+(offset or Vector.Zero)
+    local h=tear and e.Height or -20
+    local scale=tear and math.max(.5,math.min(2,e.Scale)) or 1
+    if self:Gesture("Stone",0,pos+Vector(0,h*fluxScale(e.Position)),scale,Color(1,1,1,e.Color.A)) then
+        return false
+    end
+end
+
+function mod:SpawnSwing(player, dir, reach, origin)
+    local data = player:GetData()
+    local claws = data.zkSwings or {}
+    data.zkSwings = claws
+    local start = origin or player.Position
+    local range = reach + 25
+    local alpha = math.max(.4, math.min(1, 1 - (range - 160) / 600))
+    local color = self:ClawColor(player, alpha)
+    local suspended = self:HasAntiGravity(player)
+    claws[#claws + 1] = {
+        origin = Vector(start.X, start.Y),
+        tip = start + dir * range,
+        startFrame = Game():GetFrameCount(),
+        duration = suspended and 54 or 7,
+        animation = suspended and "Suspend" or "Swing",
+        color = color,
+        reflection = Color(color.R*.6, color.G*.8, color.B, color.A*.35,
+            (color.RO or 0)*.35, (color.GO or 0)*.35, (color.BO or 0)*.35),
+    }
 end
 
 function mod:GetClawBaseDamage(player)
     local dmg = (player.Damage or 3.5) * 2.5 - 1.0
-    -- Single-eye items: their vanilla one-eye bonuses had no claw mapping.
-    -- Multipliers first, then flat bonuses.
+    -- Single-eye items: the multipliers (155/731) already live in player.Damage
+    -- via CACHE_DAMAGE, so only the flat bonuses are added here.
     local function has(id) return safe(function() return player:HasCollectible(id) end) == true end
-    if has(155) then dmg = dmg * 1.17 end -- The Peeper
-    if has(731) then dmg = dmg * 1.14 end -- Stye
     if has(154) then dmg = dmg + 2.5 end  -- Chemical Peel
     if has(254) then dmg = dmg + 1.25 end -- Blood Clot
     if dmg < 0 then dmg = 0 end
@@ -1384,6 +1528,60 @@ function mod:GetDeadEyeMultiplier(player)
     return mult
 end
 
+-- Keep the engine's status roll per claw. Projectile movement, explosions,
+-- multipliers, familiars and attached tears are resolved by their own paths.
+local statusNames = {
+    "TEAR_SLOW", "TEAR_POISON", "TEAR_FREEZE", "TEAR_CHARM", "TEAR_CONFUSION",
+    "TEAR_FEAR", "TEAR_SHRINK", "TEAR_GISH", "TEAR_MIDAS", "TEAR_ICE",
+    "TEAR_MAGNETIZE", "TEAR_BAIT", "TEAR_PERMANENT_CONFUSION",
+}
+mod.statusFallback = {
+    TEAR_SLOW=3, TEAR_POISON=4, TEAR_FREEZE=5, TEAR_CHARM=13, TEAR_CONFUSION=14,
+    TEAR_FEAR=20, TEAR_SHRINK=21, TEAR_GISH=32, TEAR_MIDAS=53, TEAR_ICE=65,
+    TEAR_MAGNETIZE=66, TEAR_BAIT=67, TEAR_PERMANENT_CONFUSION=47,
+}
+local statusMask, emptyFlags
+
+local function readClawFlags(player, customRoll)
+    if not statusMask then
+        emptyFlags = TearFlags.TEAR_SPECTRAL & ~TearFlags.TEAR_SPECTRAL
+        statusMask = emptyFlags
+        for _, name in ipairs(statusNames) do
+            if TearFlags[name] then statusMask = statusMask | TearFlags[name] end
+        end
+    end
+    local flags = player.TearFlags
+    if not customRoll and player.GetTearHitParams then
+        local params = safe(player.GetTearHitParams, player, WeaponType.WEAPON_TEARS, 1, 1, player)
+        if params and params.TearFlags then flags = params.TearFlags end
+    end
+    flags = flags & statusMask
+    if flags ~= emptyFlags then return flags end
+end
+
+local function deliverClawFlags(player, ent, flags, damage)
+    local npc = ent:ToNPC()
+    if not npc or not npc.ApplyTearflagEffects then return false end
+    npc:ApplyTearflagEffects(ent.Position, flags, player, damage)
+    return true
+end
+
+-- Inventory predicates may be shared by simultaneous claws. Luck rolls,
+-- colours and hit parameters must remain independent.
+function mod:ClawInventory(player)
+    local frame = Game():GetFrameCount()
+    local key = GetPtrHash(player)
+    if self.clawInventoryFrame ~= frame then
+        self.clawInventoryFrame, self.clawInventory = frame, {}
+    end
+    local held = self.clawInventory[key]
+    if not held then
+        held = {}
+        self.clawInventory[key] = held
+    end
+    return held
+end
+
 function mod:RollClawProcs(player)
     local procs = {}
     local luck = safe(function() return player.Luck end) or 0
@@ -1392,7 +1590,11 @@ function mod:RollClawProcs(player)
         if p > 1 then p = 1 end
         return math.random() < p
     end
-    local function has(id) return safe(function() return player:HasCollectible(id) end) == true end
+    local held = self:ClawInventory(player)
+    local function has(id)
+        if held[id] == nil then held[id] = safe(player.HasCollectible, player, id) == true end
+        return held[id]
+    end
 
     if has(461) then -- Parasitoid
         procs[461] = roll(math.min(1 / math.max(1, 7 - math.floor(luck)), 0.5))
@@ -1454,6 +1656,13 @@ function mod:RollClawProcs(player)
     if safe(function() return player:HasPlayerForm(PlayerForm.PLAYERFORM_GUPPY) end) then
         procs.guppy = true
     end
+    -- Cookie and Fruit Cake already roll in Lua. Reading static flags here
+    -- avoids rolling those random items a second time through TearParams.
+    local flags = safe(readClawFlags, player, has(ID_PLAYDOUGH_COOKIE) or has(ID_FRUIT_CAKE))
+    if flags and (procs[305] or procs[463]) and TearFlags.TEAR_POISON then
+        flags = flags & ~TearFlags.TEAR_POISON
+    end
+    if flags and flags ~= emptyFlags then procs.native = flags end
     return procs
 end
 
@@ -1501,26 +1710,20 @@ function mod:ExplodeIpecac(player, pos, force)
             end)
         end
     end
-    for _, ent in ipairs(self:GetCachedRoomEntities()) do
-        if ent and ent:Exists() and not ent:IsDead() and BREAKABLE_ENTITY[ent.Type]
-            and (ent.Position - pos):Length() <= 80 then
-            safe(function() ent:TakeDamage(dmg, 0, EntityRef(player), 0) end)
-        end
-    end
-    -- All interactive e6.* entities (slot machines/beggars), except e6.9.
+    -- These three obstacle classes are disjoint. Keep slot 6.9 immune.
     local slotType = (EntityType and EntityType.ENTITY_SLOT) or 6
-    for _, ent in ipairs(self:GetCachedRoomEntities()) do
-        if ent and ent:Exists() and not ent:IsDead() and ent.Type == slotType
-            and ent.Variant ~= 9 and (ent.Position - pos):Length() <= 80 then
-            safe(function() ent:Kill() end)
-        end
-    end
-    -- Shopkeepers (e17.*) are not valid enemy targets; destroy them explicitly.
     local shopType = (EntityType and EntityType.ENTITY_SHOPKEEPER) or 17
     for _, ent in ipairs(self:GetCachedRoomEntities()) do
-        if ent and ent:Exists() and not ent:IsDead() and ent.Type == shopType
-            and (ent.Position - pos):Length() <= 80 then
-            safe(function() ent:Kill() end)
+        if ent and ent:Exists() and not ent:IsDead() then
+            local kind = ent.Type
+            local kill = kind == shopType or (kind == slotType and ent.Variant ~= 9)
+            if (kill or BREAKABLE_ENTITY[kind]) and (ent.Position - pos):Length() <= 80 then
+                if kill then
+                    safe(function() ent:Kill() end)
+                else
+                    safe(function() ent:TakeDamage(dmg, 0, EntityRef(player), 0) end)
+                end
+            end
         end
     end
     -- Doors, including secret-room/bedroom/mineshaft entrances.
@@ -1633,17 +1836,23 @@ end
 -- Frame-keyed so a single explosion produces exactly one ring.
 function mod:OnBombDamage(pos, source)
     if not pos then return end
-    local player = safe(function() return Isaac.GetPlayer(0) end)
-    if not player or not self:IsZekrom(player) then return end
-    if safe(function() return player:HasCollectible(35) end) ~= true then return end
     if not source or safe(function() return source.Type end) ~= EntityType.ENTITY_BOMB then
         return
     end
-    local frame = (Game() and Game():GetFrameCount()) or 0
-    local key = cid(player)
-    if self.sadBombFrame[key] == frame then return end
-    self.sadBombFrame[key] = frame
-    self:SpawnClawRing(player, pos)
+    local game = Game()
+    if not game then return end
+    local frame = (safe(function() return game:GetFrameCount() end)) or 0
+    for i = 0, game:GetNumPlayers() - 1 do
+        local player = safe(function() return Isaac.GetPlayer(i) end)
+        if player and self:IsZekrom(player)
+            and safe(function() return player:HasCollectible(35) end) == true then
+            local key = cid(player)
+            if self.sadBombFrame[key] ~= frame then
+                self.sadBombFrame[key] = frame
+                self:SpawnClawRing(player, pos)
+            end
+        end
+    end
 end
 
 function mod:SpawnLittleHornHand(player, pos)
@@ -1657,8 +1866,8 @@ function mod:SpawnLittleHornHand(player, pos)
     end)
     if tear then
         safe(function() tear.CollisionDamage = 0 end)
-        safe(function() tear.TearFlags = player.TearFlags end)
-        safe(function() tear:AddTearFlags(TearFlags.TEAR_HORN) end)
+        -- Other player statuses already landed through the claw.
+        safe(function() tear.TearFlags = TearFlags.TEAR_HORN end)
         -- This tear is only a carrier for the Little Horn hand effect.
         -- Hide it so the 0-damage trigger is not visibly flying around.
         safe(function() tear.Visible = false end)
@@ -1703,10 +1912,8 @@ function mod:SpawnOnHitTear(player, ent, variant, damage, tearFlag)
     local tear = spawned and safe(function() return spawned:ToTear() end)
     if not tear then return end
     safe(function() tear.CollisionDamage = damage or 0 end)
-    safe(function() tear.TearFlags = player.TearFlags end)
-    if tearFlag then
-        safe(function() tear:AddTearFlags(tearFlag) end)
-    end
+    -- Attached tears must not reroll other on-hit effects.
+    if tearFlag then safe(function() tear.TearFlags = tearFlag end) end
 end
 
 -- Applies one Playdough Cookie colour to a struck enemy. The red "double
@@ -1803,7 +2010,7 @@ function mod:ApplyFruitCakeFlag(player, ent, flag)
         end)
     elseif flag == 39 then -- TEAR_LIGHT_FROM_HEAVEN
         safe(function()
-            Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.LIGHT_BEAM, 0,
+            Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.LIGHT, 0,
                 pos, Vector.Zero, player)
         end)
     elseif flag == 55 then -- TEAR_JACOBS
@@ -1829,6 +2036,18 @@ end
 function mod:ApplyClawProcs(player, ent, procs, spawned, dmg, skipDirectDamage)
     if not ent or not procs then return end
     local pos = ent.Position
+    if procs.native then
+        local ok = safe(deliverClawFlags, player, ent, procs.native, dmg or player.Damage or 3.5)
+        if not ok then
+            -- Older builds can still deliver these statuses without a tear.
+            for _, name in ipairs(statusNames) do
+                local flag = TearFlags[name]
+                if flag and (procs.native & flag) ~= emptyFlags then
+                    self:ApplyFruitCakeFlag(player, ent, self.statusFallback[name])
+                end
+            end
+        end
+    end
     local function spawnFamiliar(variant)
         safe(function()
             Isaac.Spawn(EntityType.ENTITY_FAMILIAR, variant, 0, pos, Vector.Zero, player)
@@ -1849,17 +2068,14 @@ function mod:ApplyClawProcs(player, ent, procs, spawned, dmg, skipDirectDamage)
             safe(function() ent:TakeDamage(dmg * 3.0, 0, EntityRef(player), 0) end)
         end
         safe(function()
-            Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.LIGHT_BEAM, 0, pos, Vector.Zero, player)
+            Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.LIGHT, 0, pos, Vector.Zero, player)
         end)
     end
     if procs[496] then -- Euthanasia
-        local boss = safe(function() return ent:IsBoss() end)
-        if boss then
-            if not skipDirectDamage then
-                safe(function() ent:TakeDamage(dmg * 3.0, 0, EntityRef(player), 0) end)
-            end
-        else
-            safe(function() ent:TakeDamage(999999, 0, EntityRef(player), 0) end)
+        if not skipDirectDamage then
+            local boss = safe(function() return ent:IsBoss() end)
+            local amount = boss and dmg * 3.0 or 999999
+            safe(function() ent:TakeDamage(amount, 0, EntityRef(player), 0) end)
         end
         self:SpawnEuthanasiaRing(player, ent.Position)
     end
@@ -1888,47 +2104,9 @@ function mod:ApplyClawProcs(player, ent, procs, spawned, dmg, skipDirectDamage)
     end
 end
 
-function mod:ApplyClawProcAggregate(player, ent, agg, spawned)
-    if not ent or not agg then return end
-    local pos = ent.Position
-    local function spawnFamiliar(variant)
-        safe(function()
-            Isaac.Spawn(EntityType.ENTITY_FAMILIAR, variant, 0, pos, Vector.Zero, player)
-        end)
-    end
-    if agg[257] then safe(function() ent:AddBurn(EntityRef(player), 90, 1) end) end
-    if agg[305] or agg[463] then safe(function() ent:AddPoison(EntityRef(player), 60, 1) end) end
-    if agg[374] then
-        safe(function()
-            Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.LIGHT_BEAM, 0, pos, Vector.Zero, player)
-        end)
-    end
-    if agg[503] and not spawned[503] then
-        spawned[503] = true
-        self:SpawnLittleHornHand(player, pos)
-    end
-    if agg[496] then self:SpawnEuthanasiaRing(player, pos) end
-    if agg[461] then spawnFamiliar(FamiliarVariant.BLUE_SPIDER) end
-    if agg[217] then spawnFamiliar(FamiliarVariant.BLUE_SPIDER) end
-    if agg.guppy then spawnFamiliar(FamiliarVariant.BLUE_FLY) end
-    -- One tear per hit target, not one per claw that procced: the on-hit items
-    -- are per-enemy effects even when a volley has several claws.
-    if agg[553] then -- Mucormycosis
-        self:SpawnOnHitTear(player, ent, 48, 0, TearFlags.TEAR_SPORE)
-    end
-    if agg[401] then -- Explosivo
-        self:SpawnOnHitTear(player, ent, 19, (player.Damage or 3.5) * 1.0,
-            TearFlags.TEAR_STICKY)
-    end
-    if agg[459] then -- Sinus Infection
-        self:SpawnOnHitTear(player, ent, 26, 0, TearFlags.TEAR_BOOGER)
-    end
-    if agg[ID_PLAYDOUGH_COOKIE] then -- Playdough Cookie
-        self:ApplyClayCookie(player, ent, agg[ID_PLAYDOUGH_COOKIE])
-    end
-    if agg[ID_FRUIT_CAKE] ~= nil then -- Fruit Cake
-        self:ApplyFruitCakeFlag(player, ent, agg[ID_FRUIT_CAKE])
-    end
+function mod:ApplyClawProcAggregate(player, ent, agg, spawned, total)
+    -- The volley already included all direct bonuses and executions.
+    self:ApplyClawProcs(player, ent, agg, spawned, total, true)
 end
 
 function mod:GetCachedRoomEntities()
@@ -2112,7 +2290,9 @@ function mod:MeleeHitVolley(player, claws, origin, enemiesOnly)
                             -- Playdough Cookie stores a colour and Fruit Cake a
                             -- TearFlags value; summing either would turn the
                             -- roll into a count and lose which effect it was.
-                            if on and id ~= ID_PLAYDOUGH_COOKIE
+                            if id == "native" then
+                                agg.native = agg.native and (agg.native | on) or on
+                            elseif on and id ~= ID_PLAYDOUGH_COOKIE
                                 and id ~= ID_FRUIT_CAKE then
                                 agg[id] = (agg[id] or 0) + 1
                             end
@@ -2123,7 +2303,6 @@ function mod:MeleeHitVolley(player, claws, origin, enemiesOnly)
                         if c.procs[ID_FRUIT_CAKE] ~= nil and agg[ID_FRUIT_CAKE] == nil then
                             agg[ID_FRUIT_CAKE] = c.procs[ID_FRUIT_CAKE]
                         end
-                        if c.procs.guppy then agg.guppy = (agg.guppy or 0) + 1 end
                     end
                 end
                 if total > 0 then
@@ -2132,13 +2311,14 @@ function mod:MeleeHitVolley(player, claws, origin, enemiesOnly)
                     end
                     self.clawKillMarks[GetPtrHash(ent)] = { player = player,
                         frame = (Game() and Game():GetFrameCount()) or 0 }
+                    self:Contact(player,ent,hitPoint)
                     safe(function() ent:TakeDamage(total, 0, EntityRef(player), 0) end)
                 end
                 if euthanasia then
                     safe(function() ent:TakeDamage(999999, 0, EntityRef(player), 0) end)
                 end
                 if next(agg) then
-                    self:ApplyClawProcAggregate(player, ent, agg, sharedSpawned)
+                    self:ApplyClawProcAggregate(player, ent, agg, sharedSpawned, total)
                 end
                 if total > 0 then
                     self:ExplodeIpecac(player, ent.Position)
@@ -2219,9 +2399,10 @@ function mod:MeleeHit(player, dir, reach, damageOverride, origin)
         return 1.0
     end
 
-    -- Enemies
+    -- Take one live snapshot per strike, including spawns since the tick cache.
+    local strikeEntities = safe(function() return Isaac.GetRoomEntities() end) or {}
     local clawTargets = self:GetClawTargets()
-    for _, ent in ipairs(safe(function() return Isaac.GetRoomEntities() end) or {}) do
+    for _, ent in ipairs(strikeEntities) do
         if ent and ent:Exists() and not ent:IsDead() then
             -- Fast path from the per-tick cache; an entity that appeared mid-tick
             -- falls back to the original per-entity predicates.
@@ -2252,6 +2433,7 @@ function mod:MeleeHit(player, dir, reach, damageOverride, origin)
                         end
                         self.clawKillMarks[ptr] = { player = player,
                             frame = (Game() and Game():GetFrameCount()) or 0 }
+                        self:Contact(player,ent,hitPoint)
                         safe(function() ent:TakeDamage(dmg, 0, EntityRef(player), 0) end)
                         self:ApplyClawProcs(player, ent, procs, procSpawned, dmg)
                         self:ExplodeIpecac(player, ent.Position)
@@ -2263,7 +2445,7 @@ function mod:MeleeHit(player, dir, reach, damageOverride, origin)
     end
 
     -- Destructible entities: fireplaces, poop and similar obstacles.
-    for _, ent in ipairs(safe(function() return Isaac.GetRoomEntities() end) or {}) do
+    for _, ent in ipairs(strikeEntities) do
         if ent and ent:Exists() and not ent:IsDead() and BREAKABLE_ENTITY[ent.Type] then
             local off = ent.Position - originPos
             local dist = off:Length()
@@ -2369,20 +2551,17 @@ function mod:OnPrePlayerUpdate(player)
     if not player or not self:IsZekrom(player) then return end
     if not self.trisagionMode then self.trisagionMode = {} end
     local key = cid(player)
-    if self.momKnifeMode[key]
-        and (safe(function() return player:GetCollectibleNum(114) end) or 0) <= 0 then
-        self.momKnifeMode[key] = nil
-        self.momKnifeCount[key] = nil
-    end
-    if self.spiritSwordMode[key]
-        and safe(function() return player:HasCollectible(ID_SPIRIT_SWORD) end) ~= true then
-        self.spiritSwordMode[key] = nil
-    end
-    if self.trisagionMode[key]
-        and safe(function() return player:HasCollectible(ID_TRISAGION) end) ~= true then
-        self.trisagionMode[key] = nil
+    local n = safe(function() return player:GetCollectibleNum(114) end) or 0
+    if self.momKnifeMode[key] and n <= 0 then
+        self.momKnifeMode[key], self.momKnifeCount[key] = nil, nil
+        safe(function() player:EnableWeaponType(WeaponType.WEAPON_KNIFE, true) end)
+        if not self.spiritSwordMode[key] and not self.trisagionMode[key] then
+            safe(function() player:EnableWeaponType(WeaponType.WEAPON_TEARS, true) end)
+        end
     end
     local hasSword = safe(function() return player:HasCollectible(ID_SPIRIT_SWORD) end) == true
+    local hasTrisagion = safe(function() return player:HasCollectible(ID_TRISAGION) end) == true
+    local clawActive = not self:HasClawOverride(player, hasSword)
     if hasSword then
         safe(function() player:EnableWeaponType(WeaponType.WEAPON_SPIRIT_SWORD, false) end)
         safe(function() player:EnableWeaponType(WeaponType.WEAPON_TEARS, false) end)
@@ -2395,8 +2574,7 @@ function mod:OnPrePlayerUpdate(player)
         end
     end
 
-    local hasTrisagion = safe(function() return player:HasCollectible(ID_TRISAGION) end) == true
-    if hasTrisagion and not self:HasClawOverride(player) then
+    if hasTrisagion and clawActive then
         safe(function() player:EnableWeaponType(WeaponType.WEAPON_TEARS, false) end)
         self.trisagionMode[key] = true
     elseif self.trisagionMode[key] then
@@ -2406,7 +2584,6 @@ function mod:OnPrePlayerUpdate(player)
         end
     end
 
-    local clawActive = not self:HasClawOverride(player)
     if clawActive then
         safe(function() player:EnableWeaponType(WeaponType.WEAPON_TEARS, false) end)
         self.tearsDisabled[key] = true
@@ -2419,7 +2596,7 @@ function mod:OnPrePlayerUpdate(player)
     end
 
     local hasTech = safe(function() return player:HasCollectible(68) end) == true
-    if hasTech and not self:HasClawOverride(player) then
+    if hasTech and clawActive then
         safe(function() player:EnableWeaponType(WeaponType.WEAPON_LASER, false) end)
         self.techLaserDisabled[key] = true
     elseif self.techLaserDisabled[key] then
@@ -2435,7 +2612,7 @@ function mod:OnPrePlayerUpdate(player)
     -- claw stops covering Lung (native override, Spirit Sword, or item lost).
     local lungWeapon = WeaponType and WeaponType.WEAPON_MONSTROS_LUNGS
     if lungWeapon then
-        if self:IsLungCoveredByClaw(player) then
+        if clawActive and not hasSword and safe(function() return player:HasCollectible(ID_MONSTROS_LUNG) end) then
             safe(function() player:EnableWeaponType(lungWeapon, false) end)
             self.lungDisabled[key] = true
         elseif self.lungDisabled[key] then
@@ -2444,7 +2621,6 @@ function mod:OnPrePlayerUpdate(player)
         end
     end
 
-    local n = safe(function() player:GetCollectibleNum(114) end) or 0
     if n <= 0 then return end
     -- Inject before the vanilla weapon update so the held knife never renders.
     safe(function() player:EnableWeaponType(WeaponType.WEAPON_KNIFE, false) end)
@@ -2508,7 +2684,7 @@ function mod:StartKnifeDot(player, dir, reach, tickMult, origin)
         pos = origin or player.Position,
         tickMult = tickMult,
         nextTick = now,
-        untilFrame = now + 16, -- Swing effect lasts 8 frames x delay 2.
+        untilFrame = now + 16,
     })
 end
 
@@ -2526,13 +2702,9 @@ end
 function mod:FindFamiliarOwner(familiar)
     local owner = familiar and safe(function() return familiar.Player end)
     if owner and self:IsZekrom(owner) then return owner end
-    local game = Game()
-    if game then
-        for i = 0, game:GetNumPlayers() - 1 do
-            local p = safe(function() return Isaac.GetPlayer(i) end)
-            if p and self:IsZekrom(p) then return p end
-        end
-    end
+    -- Only the real owner matters: falling back to "the first Zekrom in the
+    -- game" made other players' familiars shoot claws from the wrong position
+    -- (multiplayer cross-talk) and deleted their native tears.
     return owner
 end
 
@@ -2550,7 +2722,8 @@ function mod:UpdateFamiliarClaws()
                     or variant == FAMILIAR_SMALL_BLOOD_CLOT
                     or variant == FAMILIAR_CAINS_EYE then
                     local owner = self:FindFamiliarOwner(familiar)
-                    if not owner or not self:HasClawOverride(owner) then
+                    if owner and self:IsZekrom(owner)
+                        and not self:HasClawOverride(owner) then
                         -- Native familiar tears are suppressed; the per-attack
                         -- FireFamiliarClaws path drives the copied claw instead.
                         safe(function() ent:Remove() end)
@@ -2602,7 +2775,8 @@ function mod:OnFireTear(tear)
                     or variant == FAMILIAR_SMALL_BLOOD_CLOT
                     or variant == FAMILIAR_CAINS_EYE then
             local owner = self:FindFamiliarOwner(familiar)
-            if not owner or not self:HasClawOverride(owner) then
+            if owner and self:IsZekrom(owner)
+                and not self:HasClawOverride(owner) then
                 safe(function() tear:Remove() end)
             end
         end
@@ -2620,7 +2794,7 @@ function mod:OnFireTear(tear)
         player = parent and safe(function() return parent:ToPlayer() end)
     end
     if not player then return end
-    local foundType = (PlayerType and PlayerType.BABY_FOUND_SOUL) or 59
+    local foundType = (BabySubType and BabySubType.BABY_FOUND_SOUL) or 59
     if safe(function() return player:GetPlayerType() end) == foundType then
         local game = Game()
         if game then
@@ -2635,6 +2809,7 @@ function mod:OnFireTear(tear)
         end
     end
     if not self:IsZekrom(player) then return end
+    if tear.Variant == (TearVariant.FETUS or 50) then self:MouthShot(player,tear.Velocity) end
     -- It Hurts (c560) fires a ring of tears when the player is hit. Those are a
     -- real attack rather than the suppressed native tear stream, so let them
     -- through for a couple of frames after the hit.
@@ -2653,19 +2828,43 @@ function mod:OnFireTear(tear)
     safe(function() tear:Remove() end)
 end
 
-function mod:OnEffectUpdate(eff)
-    if self:EndingGuardActive() then return end
-    if not eff then return end
-    local key = GetPtrHash(eff)
-    local st = self.swingState[key]
-    if not st then return end
-    st.frames = st.frames + 1
-    local spr = safe(function() return eff:GetSprite() end)
-    local finished = spr and safe(function() return spr:IsFinished("Swing") end)
-    if (finished and not st.linger) or st.frames > (st.life or 24) then
-        self.swingState[key] = nil
-        safe(function() eff:Remove() end)
+function mod:DrawClaws(player, reflection)
+    local claws = player:GetData().zkSwings
+    if not claws or #claws == 0 then return end
+    local key = reflection and "clawReflection" or "clawBody"
+    if not self:EnsureDrawSprite(key, "gfx/effects/zekrom_flux.anm2") then return end
+    local sprite = self.drawSprites[key]
+    local now = Game():GetFrameCount()
+    local sign = reflection and -1 or 1
+    for i = #claws, 1, -1 do
+        local claw = claws[i]
+        local age = now - claw.startFrame
+        if age < 0 or age >= claw.duration then
+            table.remove(claws, i)
+        else
+            -- Project both endpoints with the same camera. The sheet points up
+            -- from the feet, with the outer edge 96 pixels from its pivot.
+            local start = Isaac.WorldToScreen(claw.origin)
+            local axis = Isaac.WorldToScreen(claw.tip) - start
+            local size = axis:Length() / 96
+            sprite:SetFrame(claw.animation, age)
+            -- The engine applies the scale AFTER the rotation, so the water
+            -- reflection is the vertically flipped image of the rotated sheet:
+            -- keep the rotation and flip only Y. Negating the rotation as well
+            -- mirrors twice and leaves the reflection pointing the opposite
+            -- way (confirmed in-game on 0.10.6).
+            sprite.Rotation = axis:GetAngleDegrees() + 90
+            sprite.Scale = Vector(size, sign * size)
+            sprite.Color = reflection and claw.reflection or claw.color
+            sprite:Render(start, Vector.Zero, Vector.Zero)
+        end
     end
+end
+
+function mod:OnEffectUpdate(eff)
+    if not eff or not swingVariant or swingVariant <= 0 or eff.Variant ~= swingVariant then return end
+    local spr = eff:GetSprite()
+    if eff.FrameCount > 60 or spr:IsFinished(spr:GetAnimation()) then eff:Remove() end
 end
 
 -- ============================================================ Fusion Bolt
@@ -2727,6 +2926,12 @@ end
 
 function mod:CheckInvincibilitySource(player)
     local effects = safe(function() return player:GetEffects() end)
+    -- Mega Mush is invincible for the whole effect. That invincibility IS the
+    -- giant form, so the shield bubble stays off until the effect ends. Every
+    -- other source (Book of Shadows, Gamekid, Wafer, cards, ...) still draws.
+    if effects and safe(function() return effects:HasCollectibleEffect(MEGA_MUSH_ID) end) == true then
+        return false
+    end
     if effects then
         for id in pairs(INVINCIBLE_COLLECTIBLES) do
             if safe(function() return effects:HasCollectibleEffect(id) end) == true then
@@ -2818,10 +3023,7 @@ function mod:UpdateInvincibleShield(player)
     end
 end
 
--- One arc hop is half a claw's worth of damage. The vanilla CHAIN_LIGHTNING
--- effect only ever deals its own hardcoded 0.1 because it ignores
--- CollisionDamage, so the chain damage is resolved here instead of relying on
--- the effect. Every hop hits for the same amount.
+-- The link is cosmetic. VoltageDamage alone resolves each hop.
 local ARC_HOP_DAMAGE_MULT = 0.5
 local ARC_HOP_RANGE = 120
 local ARC_MAX_HOPS = 4
@@ -2849,34 +3051,25 @@ function mod:ChainLightning(player, pos)
         if not best then break end
         hit[GetPtrHash(best)] = true
         hops = hops + 1
-        self:SpawnArcVisual(player, best.Position)
+        self:SpawnArcVisual(player, from, best.Position)
         self:VoltageDamage(best, arcDmg, player)
         from = best.Position
     end
 end
 
--- Visual only. Clear the effect's own tear flags so it stops adding its
--- hardcoded 0.1 on top of the damage resolved by the caller.
-function mod:SpawnArcVisual(player, pos)
-    safe(function()
-        local fx = Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.CHAIN_LIGHTNING, 0,
-            pos, Vector.Zero, player)
-        if fx then
-            safe(function() fx.CollisionDamage = 0 end)
-            safe(function()
-                local eff = fx:ToEffect()
-                if eff then eff:SetTearFlags(TearFlags.TEAR_NORMAL) end
-            end)
-        end
-    end)
+function mod:SpawnArcVisual(player, from, dest)
+    local delta = dest - from
+    local length = delta:Length()
+    if length < 1 then return end
+    local sx = length * fluxScale(from) / 96
+    self:SpawnFlux(player, "Link", from + delta * .5, sx, math.min(1, sx * 2),
+        delta:GetAngleDegrees(), .92)
 end
 
 function mod:UseFusionBolt(player)
     self:UpdateBoltRoom(player)
     local key = cid(player)
     if safe(function() return player:HasCollectible(ID_JACOBS_LADDER) end) then
-        -- With Jacob's Ladder the bolt is always the shockwave version:
-        -- 1.5 ATK full-screen damage every second for 10 seconds.
         self:StartJacobWave(player)
         return
     end
@@ -2884,11 +3077,7 @@ function mod:UseFusionBolt(player)
         self.boltFirstUsed[key] = true
         -- Grant Jacob's Ladder-style chaining for this room and the ring.
         self.boltLadderActive[key] = true
-        for i = 1, 8 do
-            local a = (i - 1) / 8 * math.pi * 2
-            self:SpawnArcVisual(player,
-                player.Position + Vector(math.cos(a), math.sin(a)) * 28)
-        end
+        self:SpawnFlux(player, "Corona", player.Position, 140 * fluxScale(player.Position) / 87)
         local arcDmg = (player.Damage or 3.5) * ARC_HOP_DAMAGE_MULT
         local hitRing = {}
         for _, ent in ipairs(self:GetCachedRoomEntities()) do
@@ -2970,10 +3159,7 @@ function mod:StartJacobWave(player)
         nextTick = frame + 15,
         untilFrame = frame + 150,
     }
-    safe(function()
-        Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.SIREN_RING, 0,
-            player.Position, Vector.Zero, player)
-    end)
+    self:SpawnFlux(player, "Wave", player.Position, 1.65)
     self:Log("Fusion Jacob wave: burst 3.0xATK, then 1.0xATK/0.5s for 5s")
 end
 
@@ -2988,6 +3174,8 @@ function mod:UpdateJacobWaves()
         elseif frame >= wave.nextTick then
             wave.nextTick = frame + 15
             self:JacobWaveHitRoom(owner, wave.damage)
+            -- Keep repeated pulses dim enough to read hostile projectiles.
+            self:SpawnFlux(owner, "Wave", owner.Position, 1.12, nil, nil, .52)
         end
     end
 end
@@ -3006,30 +3194,7 @@ function mod:CastFusionBolt(player)
 
     local dmg = 8 * (player.Damage or 3.5)
 
-    -- Purple pillar. CRACK_THE_SKY is the vanilla light pillar effect.
-    local pillar = safe(function()
-        return Isaac.Spawn(EntityType.ENTITY_EFFECT, EffectVariant.CRACK_THE_SKY, 0, pos, Vector.Zero, player)
-    end)
-    if pillar then
-        safe(function() pillar:SetColor(Color(0.65, 0.35, 1.0, 1.0), 0, 99999, true, false) end)
-    else
-        -- Fallback: enlarged claw effect.
-        if not swingVariant then self:ResolveTypes() end
-        if swingVariant then
-            local fx = safe(function()
-                return Isaac.Spawn(EntityType.ENTITY_EFFECT, swingVariant, 0, pos, Vector.Zero, player)
-            end)
-            if fx then
-                local spr = safe(function() return fx:GetSprite() end)
-                if spr then
-                    safe(function() spr:Play("Swing", true) end)
-                    safe(function() spr.Scale = Vector(2.5, 2.5) end)
-                end
-                safe(function() fx:SetColor(Color(0.55, 0.3, 1.0, 1.0), 0, 99999, true, true) end)
-                self.swingState[GetPtrHash(fx)] = { frames = 0 }
-            end
-        end
-    end
+    self:SpawnFlux(player, "Strike", pos, 95 * fluxScale(pos) / 57)
 
     for _, ent in ipairs(safe(function() return Isaac.GetRoomEntities() end) or {}) do
         if ent and ent:Exists() and not ent:IsDead() then
@@ -3091,6 +3256,9 @@ function mod:OnUseItem(itemId, _, player)
         self:Log("forget-me-now used: schedule reset")
     end
     if not player or not self:IsZekrom(player) then return nil end
+    if itemId == 625 then
+        player:GetData().zkMegaStart = Game():GetFrameCount()
+    end
     -- Tammy's Head: release a ring of claws. The game still spawns its ring of
     -- tears; OnFireTear removes those, so only the claw ring is visible.
     if itemId == ID_TAMMYS_HEAD then
@@ -3116,104 +3284,28 @@ function mod:OnUseItem(itemId, _, player)
 end
 
 -- ============================================================ pickups / charge
--- Start the collect animation. The pickup is NOT removed here: it stays alive
--- and is pulled toward the owner each frame by UpdatePickupCollect, then
--- removed once the animation ends. Returning true from the collision callback
--- stops the vanilla pickup, so the values are applied exactly once.
-function mod:StartPickupCollect(pickup, player, kind, value)
-    if not pickup or not player then return false end
-    local ptr = GetPtrHash(pickup)
-    -- A second collision frame while the animation runs must not restart it.
-    if self.collecting[ptr] then return true end
-    self.collecting[ptr] = {
-        pickup = pickup,
-        player = player,
-        kind = kind,
-        value = value,
-        -- Stagger the end frame a little: AddChargeGain ignores a second call
-        -- in the same frame, so two pickups collected together must not settle
-        -- on the same tick or one of them would be silently dropped.
-        untilFrame = ((Game() and Game():GetFrameCount()) or 0)
-            + COLLECT_FRAMES + math.random(0, 2),
-    }
-    safe(function() pickup:PlayPickupSound() end)
-    -- Cover the whole flight plus the settle frame, otherwise the battery bum
-    -- could grab the still-visible pickup and pay out on top of this one.
-    self.bumChargeGuard[cid(player)] = ((Game() and Game():GetFrameCount()) or 0)
-        + COLLECT_FRAMES + 10
-    self:Log("collect start kind=" .. tostring(kind) .. " value=" .. tostring(value))
+function mod:CollectChargePickup(pickup, player, value, chargedKey)
+    local sprite = pickup:GetSprite()
+    if sprite:IsPlaying("Collect") or sprite:IsFinished("Collect") then return true end
+    if pickup.Wait > 0 then return true end
+    if pickup:IsShopItem() then
+        -- Let affordable purchases that the engine accepts trigger Restock.
+        if chargedKey or self:CanActiveAcceptCharge(player) then return nil end
+        local price = pickup.Price
+        if price <= 0 then return nil end
+        if player:GetNumCoins() < price then return true end
+        player:AddCoins(-price)
+    end
+    local data = pickup:GetData()
+    if data.zkCollected then return true end
+    data.zkCollected = Game():GetFrameCount()
+    pickup.EntityCollisionClass = EntityCollisionClass.ENTCOLL_NONE
+    pickup.Velocity = Vector.Zero
+    pickup:PlayPickupSound()
+    sprite:Play("Collect", true)
+    if chargedKey then player:AddKeys(1) end
+    self:AddChargeGain(player, value, chargedKey and "chargedkey" or "battery")
     return true
-end
-
-function mod:FinishPickupCollect(state)
-    local player = state.player
-    if not player or not safe(function() return player:Exists() end) then return end
-    if not self:IsZekrom(player) then return end
-    self.bumChargeGuard[cid(player)] = ((Game() and Game():GetFrameCount()) or 0) + 6
-    if state.kind == "key" then
-        -- Charged Key is +1 key and 6 charge units in vanilla; the charge alone
-        -- was granted before, which is why the key went missing.
-        safe(function() player:AddKeys(1) end)
-        self:AddChargeGain(player, state.value, "chargedkey")
-        self:Log("charged key +1 key +" .. tostring(state.value)
-            .. " energy=" .. tostring(self:GetEnergy(player)))
-        return
-    end
-    local beforeEnergy = self:GetEnergy(player)
-    local beforeCharge = getCharge(player, 0)
-    local beforeTotal = self:GetActiveTotal(player, 0)
-    self:AddChargeGain(player, state.value, "battery")
-    local afterEnergy = self:GetEnergy(player)
-    local afterCharge = getCharge(player, 0)
-    local afterTotal = self:GetActiveTotal(player, 0)
-    if afterEnergy == beforeEnergy and afterCharge == beforeCharge
-        and afterTotal == beforeTotal then
-        -- If neither the active nor energy changed, the pickup would be lost;
-        -- force the value into energy.
-        local gain = state.value
-        if self:HasBirthright(player) then gain = gain * 2 end
-        self:AddEnergyRaw(player, gain)
-        afterEnergy = self:GetEnergy(player)
-    end
-    self:Log("battery +" .. tostring(state.value) .. " energy=" .. tostring(beforeEnergy)
-        .. "->" .. tostring(afterEnergy) .. " charge=" .. tostring(beforeCharge)
-        .. "->" .. tostring(afterCharge) .. " cap=" .. tostring(self:GetEnergyCap(player)))
-end
-
-function mod:UpdatePickupCollect()
-    if next(self.collecting) == nil then return end
-    local frame = (Game() and Game():GetFrameCount()) or 0
-    for ptr, state in pairs(self.collecting) do
-        local pickup = state.pickup
-        local player = state.player
-        local pickupAlive = pickup and safe(function() return pickup:Exists() end)
-        local playerAlive = player and safe(function() return player:Exists() end)
-        if not playerAlive then
-            -- Owner gone (death, room change): drop the state without paying out.
-            self.collecting[ptr] = nil
-        elseif frame >= state.untilFrame then
-            self.collecting[ptr] = nil
-            self:FinishPickupCollect(state)
-            if pickupAlive then
-                safe(function() pickup:Remove() end)
-            end
-        elseif pickupAlive then
-            local target = safe(function() return player.Position end)
-            local pos = safe(function() return pickup.Position end)
-            if target and pos then
-                safe(function()
-                    pickup.Position = pos + (target - pos) * COLLECT_PULL
-                end)
-            end
-            safe(function()
-                pickup.SpriteScale = pickup.SpriteScale * COLLECT_SHRINK
-            end)
-        else
-            -- Pickup vanished mid-flight (another mod removed it): still pay out.
-            self.collecting[ptr] = nil
-            self:FinishPickupCollect(state)
-        end
-    end
 end
 
 function mod:OnPrePickupCollision(pickup, collider)
@@ -3221,6 +3313,9 @@ function mod:OnPrePickupCollision(pickup, collider)
     if not pickup or not collider then return nil end
     local player = safe(function() return collider:ToPlayer() end)
     if not player then return nil end
+    -- Only the Zekrom character needs the ending guard. Setting it for any
+    -- player froze this mod's callbacks on other characters too.
+    if not self:IsZekrom(player) then return nil end
     -- End chest (5.340) / challenge trophy (5.370): stop mod before the
     -- ending/cutscene starts, instead of waiting for boss death.
     if pickup.Variant == 340 or pickup.Variant == 370 then
@@ -3253,57 +3348,14 @@ function mod:OnPrePickupCollision(pickup, collider)
         end
         return nil
     end
-    if not self:IsZekrom(player) then return nil end
-
-    -- Shop purchases must run the vanilla path. Restock (c376) refills the slot
-    -- inside the engine's own purchase handling; returning true here skips that
-    -- flow, so the player paid, the pickup vanished, and the slot stayed empty.
-    -- Non-shop batteries and charged keys keep the collect animation below.
-    -- Exception: the engine refuses a battery purchase when the active is full
-    -- even if energy is not, so buy it here and route the charge into energy.
-    if safe(function() return pickup:IsShopItem() end) == true then
-        if pickup.Variant == PICKUP_BATTERY
-            and self:IsMainActiveFull(player)
-            and self:GetEnergy(player) < self:GetEnergyCap(player) then
-            local price = safe(function() return pickup.Price end) or 3
-            if (safe(function() return player:GetNumCoins() end) or 0) >= price then
-                safe(function() player:AddCoins(-price) end)
-                local sub = pickup.SubType
-                local value = 6
-                if sub == 2 then value = 2
-                elseif sub == 3 then value = 12
-                elseif sub == 4 then value = 6 end
-                self:AddEnergyRaw(player, value)
-                safe(function() pickup:Remove() end)
-                return true
-            end
-        end
-        return nil
-    end
-
-    -- Charged Key (e5.30.4): vanilla gives +1 key and 6 charge units. Both are
-    -- granted when the collect animation finishes (see FinishPickupCollect).
-    local keyVariant = (PickupVariant and PickupVariant.PICKUP_KEY) or 30
-    local chargedSub = (KeySubType and KeySubType.KEY_CHARGED) or 4
-    if pickup.Variant == keyVariant and pickup.SubType == chargedSub then
-        if not safe(function() return pickup:Exists() end) then return true end
-        self:StartPickupCollect(pickup, player, "key", 6)
+    local chargedKey = pickup.Variant == PickupVariant.PICKUP_KEY
+        and pickup.SubType == (KeySubType.KEY_CHARGED or 4)
+    if not chargedKey and pickup.Variant ~= PICKUP_BATTERY then return nil end
+    if not self:CanActiveAcceptCharge(player) and self:GetEnergy(player) >= self:GetEnergyCap(player) then
         return true
     end
-
-    if pickup.Variant ~= PICKUP_BATTERY then return nil end
-
-    -- Small=2, normal=6, golden=6, mega=12.
-    local sub = pickup.SubType
-    local value = 6
-    if sub == 2 then value = 2
-    elseif sub == 3 then value = 12
-    elseif sub == 4 then value = 6
-    end
-
-    if not safe(function() return pickup:Exists() end) then return true end
-    self:StartPickupCollect(pickup, player, "battery", value)
-    return true
+    local value = not chargedKey and ({ [2] = 2, [3] = 12 })[pickup.SubType] or 6
+    return self:CollectChargePickup(pickup, player, value, chargedKey)
 end
 
 function mod:ConvertChargeOverflow(player)
@@ -3465,60 +3517,66 @@ function mod:GetClearCharge(room)
 end
 
 function mod:OnPreRoomTriggerClear()
-    local player = safe(function() return Isaac.GetPlayer(0) end)
-    if not player or not self:IsZekrom(player) then return end
-    self.preClearCharge[cid(player)] = self:GetActiveTotal(player, 0)
+    local game = Game()
+    if not game then return end
+    for i = 0, game:GetNumPlayers() - 1 do
+        local player = safe(function() return Isaac.GetPlayer(i) end)
+        if player and self:IsZekrom(player) then
+            self.preClearCharge[cid(player)] = self:GetActiveTotal(player, 0)
+        end
+    end
 end
 
 function mod:OnPostRoomTriggerClear()
     if self:EndingGuardActive() then return end
-    local player = safe(function() return Isaac.GetPlayer(0) end)
-    if not player or not self:IsZekrom(player) then return end
     local game = Game()
-    local room = game and safe(function() return game:GetRoom() end)
+    if not game then return end
+    local room = safe(function() return game:GetRoom() end)
     if not room then return end
-    local level = game:GetLevel()
+    local level = safe(function() return game:GetLevel() end)
     local idx = safe(function() return level:GetCurrentRoomIndex() end) or 0
     -- The mirror world (Dimension.MIRROR) reuses the room index of the normal
     -- floor, so a plain index key treats the mirror copy as already paid once
     -- the normal room was cleared. Include the dimension in the key.
     local dim = safe(function() return level:GetDimension() end) or 0
-    local clearKey = idx .. "@" .. tostring(dim)
-    if self.clearGranted[clearKey] then return end
-    self.clearGranted[clearKey] = true
-
-    local key = cid(player)
-    local before = self.preClearCharge[key]
-    if before == nil then before = self:GetActiveTotal(player, 0) end
-    local current = self:GetActiveTotal(player, 0)
-    local unit = self:GetChargeUnit(player, 0)
-    local native = math.floor((current - before) / unit + 0.5)
     local amount = self:GetClearCharge(room)
     if amount <= 0 then return end
-    local desired = amount
-    if self:HasBirthright(player) then desired = desired * 2 end
-    local needed = math.max(0, desired - native)
-    self:Log("room clear callback native=" .. tostring(native)
-        .. " desired=" .. tostring(desired) .. " needed=" .. tostring(needed))
-    if needed > 0 then
-        local mainItem = self:GetMainActive(player)
-        if mainItem ~= boltId and (mainItem == 0
-            or self:IsMainActiveFull(player) or self:IsOneShotActive(player)) then
-            -- No usable active: grant the room-clear payout as energy right now.
-            local cap = self:GetEnergyCap(player)
-            local current = self.energy[key] or 0
-            local v = math.min(cap, current + needed)
-            if v ~= current then
-                self.energy[key] = v
-                self.pendingBulbRefresh[key] = true
-                self:Log("room clear energy +" .. tostring(v - current)
-                    .. " energy=" .. tostring(v))
+    for i = 0, game:GetNumPlayers() - 1 do
+        local player = safe(function() return Isaac.GetPlayer(i) end)
+        if player and self:IsZekrom(player) then
+            -- Per-player key: each Zekrom on the team gets the payout once.
+            local clearKey = idx .. "@" .. tostring(dim) .. "@" .. cid(player)
+            if not self.clearGranted[clearKey] then
+                self.clearGranted[clearKey] = true
+                local key = cid(player)
+                local before = self.preClearCharge[key]
+                if before == nil then before = self:GetActiveTotal(player, 0) end
+                local current = self:GetActiveTotal(player, 0)
+                local unit = self:GetChargeUnit(player, 0)
+                local native = math.floor((current - before) / unit + 0.5)
+                local desired = amount
+                if self:HasBirthright(player) then desired = desired * 2 end
+                local needed = math.max(0, desired - native)
+                self:Log("room clear callback native=" .. tostring(native)
+                    .. " desired=" .. tostring(desired) .. " needed=" .. tostring(needed))
+                if needed > 0 then
+                    local mainItem = self:GetMainActive(player)
+                    if mainItem ~= boltId and (mainItem == 0
+                        or self:IsMainActiveFull(player) or self:IsOneShotActive(player)) then
+                        local cap = self:GetEnergyCap(player)
+                        local cur = self.energy[key] or 0
+                        local v = math.min(cap, cur + needed)
+                        if v ~= cur then
+                            self.energy[key] = v
+                            self.pendingBulbRefresh[key] = true
+                            self:Log("room clear energy +" .. tostring(v - cur)
+                                .. " energy=" .. tostring(v))
+                        end
+                    else
+                        self:GrantRoomClearCharge(player, needed, needed)
+                    end
+                end
             end
-        else
-            -- Grant immediately: deferring to pendingRoomCharge lost the
-            -- Birthright top-up whenever the deferred pass did not run, which
-            -- left the player with one charge instead of two.
-            self:GrantRoomClearCharge(player, needed, needed)
         end
     end
 end
@@ -3530,25 +3588,38 @@ function mod:UpdateRoomClear()
     local level = safe(function() return game:GetLevel() end)
     local idx = safe(function() return level:GetCurrentRoomIndex() end) or 0
     local clear = safe(function() return room:IsClear() end) or false
-    local player = safe(function() return Isaac.GetPlayer(0) end)
-    if not player or not self:IsZekrom(player) then return end
-    local roomKey = cid(player)
 
     if self.clearRoom ~= idx then
         self.clearRoom = idx
         self.clearWas = clear
         self.greedWave = safe(function() return level.GreedModeWave end)
-        self.ambushWave[roomKey] = 0
-        self.ambushSeen[roomKey] = false
+        for i = 0, game:GetNumPlayers() - 1 do
+            local player = safe(function() return Isaac.GetPlayer(i) end)
+            if player and self:IsZekrom(player) then
+                local roomKey = cid(player)
+                self.ambushWave[roomKey] = 0
+                self.ambushSeen[roomKey] = false
+            end
+        end
         return
     end
 
     self.clearWas = clear
+    for i = 0, game:GetNumPlayers() - 1 do
+        local player = safe(function() return Isaac.GetPlayer(i) end)
+        if player and self:IsZekrom(player) then
+            self:UpdateRoomClearForPlayer(player, room, level, game)
+        end
+    end
+end
+
+function mod:UpdateRoomClearForPlayer(player, room, level, game)
+    local roomKey = cid(player)
 
     -- Greed waves: the wave counter ticks up as the spawn telegraph appears,
     -- which is exactly the "new wave showed up" moment. 4.5 Volt suppresses
     -- the payout, matching the room-clear path.
-    if game:IsGreedMode() then
+    if safe(function() return game:IsGreedMode() end) then
         local wave = safe(function() return level.GreedModeWave end)
         if wave and self.greedWave and wave > self.greedWave then
             if not safe(function() return player:HasCollectible(ID_VOLT) end)
@@ -3556,7 +3627,6 @@ function mod:UpdateRoomClear()
                 self:AddEnergyRaw(player, 1)
             end
         end
-        if wave then self.greedWave = wave end
         return
     end
 
@@ -3674,13 +3744,6 @@ function mod:IsShootHeld(player)
 end
 
 function mod:GetShootVector(player)
-    -- Tractor Beam (c397) forces four-way aiming; without it the claw keeps
-    -- the original eight-way button vector (diagonals allowed).
-    if safe(function() return player:HasCollectible(397) end) == true then
-        local dir = safe(function() return player:GetFireDirection() end)
-        if not dir then return nil end
-        return DIRECTION_VECTOR[dir]
-    end
     local actionDirs = {
         { ButtonAction.ACTION_SHOOTLEFT, Vector(-1, 0) },
         { ButtonAction.ACTION_SHOOTRIGHT, Vector(1, 0) },
@@ -3697,6 +3760,18 @@ function mod:GetShootVector(player)
     if not dir then return nil end
     dir = dir:Normalized()
     if dir:Length() < 0.01 then return nil end
+    -- Shoot buttons are screen-relative; swings, hit tests and body poses
+    -- use the direction in room coordinates.
+    if dir.X ~= 0 and Game():GetRoom():IsMirrorWorld() then
+        dir = Vector(-dir.X, dir.Y)
+    end
+    -- Tractor Beam keeps its four-way aim, derived from the shoot buttons.
+    if safe(function() return player:HasCollectible(397) end) == true then
+        if math.abs(dir.X) >= math.abs(dir.Y) then
+            return dir.X < 0 and DIRECTION_VECTOR[Direction.LEFT] or DIRECTION_VECTOR[Direction.RIGHT]
+        end
+        return dir.Y < 0 and DIRECTION_VECTOR[Direction.UP] or DIRECTION_VECTOR[Direction.DOWN]
+    end
     return dir
 end
 
@@ -3708,8 +3783,7 @@ function mod:FireFamiliarClaws(owner, dir, count, knifeMode, damageMult)
             if fam then
                 local variant = safe(function() return fam.Variant end)
                 if variant == FAMILIAR_INCUBUS or variant == FAMILIAR_TWISTED_PAIR
-                    or variant == FAMILIAR_SMALL_BLOOD_CLOT
-                    or variant == FAMILIAR_CAINS_EYE then
+                    or variant == FAMILIAR_SMALL_BLOOD_CLOT then
                     local famOwner = self:FindFamiliarOwner(fam)
                     if famOwner and GetPtrHash(famOwner) == GetPtrHash(owner) then
                         local baseAngle = dir:GetAngleDegrees()
@@ -4156,7 +4230,7 @@ function mod:FireFoundSoulClaws(owner, dir, count, knifeMode, damageMult)
     local scale = 0.5
     if trinkets >= 3 then scale = 1.0 elseif trinkets == 2 then scale = 0.75 end
     scale = scale * (damageMult or 1.0)
-    local foundType = (PlayerType and PlayerType.BABY_FOUND_SOUL) or 59
+    local foundType = (BabySubType and BabySubType.BABY_FOUND_SOUL) or 59
     local game = Game()
     local total = game and game:GetNumPlayers() or 1
     for i = 0, total - 1 do
@@ -4224,7 +4298,7 @@ end
 -- True while the claw is actively attacking this frame. The crosshair fires on
 -- its own, so it counts as attacking even without holding the button.
 function mod:IsClawAttacking(player)
-    if not player then return false end
+    if not player or self:HoldBlocksClaw(player) then return false end
     if self:IsShootHeld(player) then return true end
     return self:HasCrosshair(player) and self:GetCrosshairDir(player) ~= nil
 end
@@ -4311,6 +4385,7 @@ function mod:GetCrosshairDir(player)
 end
 
 function mod:UpdateNormalClaw(player, forcedDir, forcedMult)
+    if self:HoldBlocksClaw(player) then return end
     local key = cid(player)
     if self:HasClawOverride(player) then return end
     if self.momKnifeMode[key] then return end
@@ -4486,6 +4561,7 @@ function mod:UpdateKnifeDots()
 end
 
 function mod:UpdateMomKnifeClaw(player, forcedDir, forcedMult)
+    if self:HoldBlocksClaw(player) then return end
     local key = cid(player)
     if self:HasClawOverride(player) then return end
     if not self.momKnifeMode[key] then return end
@@ -4546,11 +4622,13 @@ function mod:UpdateMomKnifeClaw(player, forcedDir, forcedMult)
     end
 end
 
-function mod:RechargeMainFromEnergy(player)
+function mod:RechargeMainFromEnergy(player, slot)
     if not player then return end
-    local slot = ActiveSlot and ActiveSlot.SLOT_PRIMARY or 0
+    slot = slot or 0
     local item = getActiveItem(player, slot)
     if not item or item == 0 then return end
+    -- The starting pocket Fusion Bolt recovers on its own timer.
+    if item == boltId and slot == (ActiveSlot and ActiveSlot.SLOT_POCKET or 2) then return end
     local base = self:GetBaseMaxCharge(player, slot)
     if base <= 0 then return end
     local normal = getCharge(player, slot)
@@ -4583,34 +4661,118 @@ function mod:RechargeMainFromEnergy(player)
     end
 end
 
+function mod:TrackHeldActive(player)
+    if not self:IsZekrom(player) then return end
+    local data = player:GetData()
+    local item = safe(function() return player:GetItemState() end)
+    local slot = item and item > 0 and safe(function() return player:GetActiveItemSlot(item) end)
+    if slot and slot >= 0 and slot <= 2 and getActiveItem(player, slot) == item then
+        data.zkHeldActive = { item = item, slot = slot, total = self:GetActiveTotal(player, slot) }
+    else
+        data.zkHeldActive = nil
+    end
+end
+
+function mod:FinishActiveRecharge(player)
+    local data = player:GetData()
+    local pending = data.zkActiveUse
+    local use = pending or data.zkHeldActive
+    data.zkHeldActive = nil
+    if not use or getActiveItem(player, use.slot) ~= use.item then
+        data.zkActiveUse = nil
+        return
+    end
+    if self:GetActiveTotal(player, use.slot) < use.total then
+        data.zkActiveUse = nil
+        self:RechargeMainFromEnergy(player, use.slot)
+    elseif pending and Game():GetFrameCount() > pending.frame then
+        data.zkActiveUse = nil
+    end
+end
+
 function mod:OnPostUseItem(itemId, rng, player, useFlags, slot, customVarData, discharge, remove)
-    if self:EndingGuardActive() then return end
-    if not player or not self:IsZekrom(player) then return end
+    if self:EndingGuardActive() or not player or not self:IsZekrom(player) then return end
     if itemId == 422 then
-        if not self.hourglassReset then self.hourglassReset = {} end
         self.hourglassReset[cid(player)] = true
         return
     end
-    local primary = ActiveSlot and ActiveSlot.SLOT_PRIMARY or 0
-    if slot ~= primary then return end
-    local key = cid(player)
-    -- MC_POST_USE_ITEM runs before the item is discharged. Wait one update so
-    -- the discharge has actually happened, then refill from stored energy.
-    self.rechargePending[key] = ((Game() and Game():GetFrameCount()) or 0) + 1
+    if not discharge or remove or not slot or slot < 0 or slot > 2 then return end
+    if getActiveItem(player, slot) ~= itemId then return end
+    if UseFlag and UseFlag.USE_OWNED and (useFlags & UseFlag.USE_OWNED) == 0 then return end
+    local data = player:GetData()
+    data.zkActiveUse = data.zkActiveUse or {
+        item = itemId, slot = slot, total = self:GetActiveTotal(player, slot),
+        frame = Game():GetFrameCount(),
+    }
+end
+
+function mod:OnBatteryBumCollision(slot, collider)
+    if self:EndingGuardActive() then return end
+    local player = collider:ToPlayer()
+    if not player then return end
+    self.bumCoinBefore = { slot = slot, player = player, coins = player:GetNumCoins() }
+end
+
+function mod:OnBatteryBumPaid(slot, collider)
+    local payment = self.bumCoinBefore
+    self.bumCoinBefore = nil
+    if not payment or GetPtrHash(payment.slot) ~= GetPtrHash(slot) then return end
+    local player = collider:ToPlayer()
+    if not player or GetPtrHash(payment.player) ~= GetPtrHash(player)
+        or player:GetNumCoins() >= payment.coins then return end
+    slot:GetData().zkPayer = self:IsZekrom(player) and player or nil
+end
+
+function mod:BeforeBatteryBumUpdate(slot)
+    local data = slot:GetData()
+    local player = data.zkPayer
+    if self:EndingGuardActive() or not player or not player:Exists() or player:IsDead() then return end
+    local before = {}
+    for activeSlot = 0, 2 do
+        local desc = safe(function() return player:GetActiveItemDesc(activeSlot) end)
+        before[activeSlot] = {
+            item = getActiveItem(player, activeSlot),
+            total = getCharge(player, activeSlot) + (desc and desc.BatteryCharge or 0),
+        }
+    end
+    self.bumUpdate = { slot = slot, player = player, before = before }
 end
 
 function mod:OnPostEffectInit(effect)
-    if not effect or safe(function() return effect.Variant end) ~= EffectVariant.BATTERY then return end
-    local spawner = safe(function() return effect.SpawnerEntity end)
-    if not spawner then return end
-    local slotType = (EntityType and EntityType.ENTITY_SLOT) or 6
-    if safe(function() return spawner.Type end) ~= slotType then return end
-    local player = safe(function() return Isaac.GetPlayer(0) end)
-    if not player or not self:IsZekrom(player) then return end
-    if self:CanActiveAcceptCharge(player) then return end
-    local n = math.random(1, 3)
-    self:AddEnergyRaw(player, n)
-    self:Log("battery beggar random charge -> energy " .. tostring(n))
+    local payout = self.bumUpdate
+    if not payout or effect.Variant ~= EffectVariant.BATTERY then return end
+    local source = effect.SpawnerEntity or effect.Parent
+    if not source or GetPtrHash(source) == GetPtrHash(payout.slot)
+        or GetPtrHash(source) == GetPtrHash(payout.player) then
+        payout.chargeEffect = true
+    end
+end
+
+function mod:AfterBatteryBumUpdate(slot)
+    local payout = self.bumUpdate
+    self.bumUpdate = nil
+    if not payout or GetPtrHash(payout.slot) ~= GetPtrHash(slot) then return end
+    local player, applied, overflow = payout.player, 0, 0
+    for activeSlot, before in pairs(payout.before) do
+        if before.item and before.item ~= 0 and before.item == getActiveItem(player, activeSlot) then
+            local desc = safe(function() return player:GetActiveItemDesc(activeSlot) end)
+            local total = getCharge(player, activeSlot) + (desc and desc.BatteryCharge or 0)
+            local cap = self:GetActiveTotalMax(player, activeSlot)
+            if total > before.total and cap > 0 then
+                local unit = self:GetChargeUnit(player, activeSlot)
+                applied = applied + math.floor((total - before.total) / unit + 0.5)
+                local excess = total - math.max(cap, before.total)
+                if excess > 0 then
+                    player:SetActiveCharge(total - excess, activeSlot)
+                    overflow = overflow + math.floor(excess / unit + 0.5)
+                end
+            end
+        end
+    end
+    if payout.chargeEffect and applied == 0 and not self:CanActiveAcceptCharge(player) then
+        overflow = slot:GetDropRNG():RandomInt(3) + 1
+    end
+    self:AddEnergyRaw(player, overflow)
 end
 
 function mod:IsBeastAlive()
@@ -4640,38 +4802,6 @@ function mod:EndingGuardActive()
     return true
 end
 
-function mod:CheckBatteryBumPayout(player)
-    if not player then return end
-    local key = cid(player)
-    local frame = (Game() and Game():GetFrameCount()) or 0
-    local total = self:GetActiveTotal(player, 0)
-    local last = self.activeTotalSeen[key]
-    self.activeTotalSeen[key] = total
-    if not last or total <= last then return end
-    if (self.bumChargeGuard[key] or -1) >= frame then return end
-
-    local near = false
-    for _, ent in ipairs(self:GetCachedRoomEntities()) do
-        if ent and ent:Exists() and ent.Type == ((EntityType and EntityType.ENTITY_SLOT) or 6)
-            and ent.Variant == 13 and (ent.Position - player.Position):Length() <= 120 then
-            near = true
-            break
-        end
-    end
-    if not near then return end
-
-    local maxTotal = self:GetActiveTotalMax(player, 0)
-    if self:GetMainActive(player) == 0 or (maxTotal > 0 and last >= maxTotal) then
-        -- Battery Bum overcharged a full item (or there is no active). Revert
-        -- the overcharge and grant the payout as energy instead.
-        safe(function() player:SetActiveCharge(last, 0) end)
-        local n = math.random(1, 3)
-        self:AddEnergyRaw(player, n)
-        self:Log("battery bum full -> energy " .. tostring(n)
-            .. " charge=" .. tostring(total) .. "->" .. tostring(last))
-    end
-end
-
 function mod:ResetAfterHourglass(player)
     if not player then return end
     local key = cid(player)
@@ -4688,8 +4818,6 @@ function mod:ResetAfterHourglass(player)
     self.curseEye[key] = nil
     self.curseEyeQueue[key] = nil
     self.curseEyeLastDir[key] = nil
-    self.rechargePending[key] = nil
-    self.activeTotalSeen[key] = nil
     self.deathStart[key] = nil
     self.currentAnim[key] = nil
     self.knifeVolley[key] = nil
@@ -4748,17 +4876,6 @@ function mod:OnPostUpdate()
     self:UpdateRoomClear()
     self:UpdateFamiliarClaws()
     for i = 0, game:GetNumPlayers() - 1 do
-        local rp = safe(function() return Isaac.GetPlayer(i) end)
-        if rp and self:IsZekrom(rp) then
-            local rk = cid(rp)
-            local due = self.rechargePending[rk]
-            if due and ((game:GetFrameCount()) or 0) >= due then
-                self.rechargePending[rk] = nil
-                self:RechargeMainFromEnergy(rp)
-            end
-        end
-    end
-    for i = 0, game:GetNumPlayers() - 1 do
         local p = safe(function() return Isaac.GetPlayer(i) end)
         if p and self:IsZekrom(p) then
             local pkey = cid(p)
@@ -4784,29 +4901,31 @@ function mod:OnPostUpdate()
                 self.pendingBulbRefresh[pkey] = nil
                 self:RefreshBulbStats(p)
             end
-            local pendingCharge = self.pendingRoomCharge and self.pendingRoomCharge[pkey]
-            if pendingCharge then
-                self.pendingRoomCharge[pkey] = nil
-                if pendingCharge.player == p then
-                    self:GrantRoomClearCharge(p, pendingCharge.amount, pendingCharge.amount)
-                end
-            end
             if self.pendingOneShotCharge[pkey] then
                 self.pendingOneShotCharge[pkey] = nil
                 self:RechargeOneShotFromEnergy(p)
             end
-            self:CheckBatteryBumPayout(p)
-            self:UpdateMawCharge(p)
+            self:FinishActiveRecharge(p)
+            local holdingItem = self:HoldBlocksClaw(p)
+            if holdingItem then
+                self.mawCharge[pkey] = nil
+                self.choc[pkey] = nil
+                self.curseEye[pkey], self.curseEyeQueue[pkey] = nil, nil
+                self.tearVolley[pkey], self.knifeVolley[pkey] = nil, nil
+            else
+                self:UpdateMawCharge(p)
+            end
             self:UpdateMomKnifeState(p)
             self:UpdateBoltRoom(p)
             self:UpdateInvincibleShield(p)
             self:UpdateNeptune(p)
-            if not self:UpdateCurseEye(p) then
+            if not holdingItem and not self:UpdateCurseEye(p) then
                 if not self:UpdateChocolateMilk(p) then
                     self:UpdateNormalClaw(p)
                     self:UpdateMomKnifeClaw(p)
                 end
             end
+            self:UpdateExpression(p)
         end
     end
     -- Vanilla camera aim shift is allowed while shooting. Once the attack key
@@ -4829,7 +4948,6 @@ function mod:OnPostUpdate()
     self:UpdateKnifeDots()
     self:UpdateLingeringClaws()
     self:UpdateJacobWaves()
-    self:UpdatePickupCollect()
     self:TrackBombs()
     local frameNow = safe(function() return game:GetFrameCount() end) or 0
     if frameNow % 60 == 0 then
@@ -4851,7 +4969,7 @@ function mod:OnPostUpdate()
         local player = safe(function() return Isaac.GetPlayer(i) end)
         if player and player:Exists() and self:IsZekrom(player) then
             local key = cid(player)
-            self.lastKnownEnergy = self:GetEnergy(player)
+            self.lastKnownEnergy = self:GetEnergy(key)
             self:EnsureFlight(player)
             self:ConvertChargeOverflow(player)
 
@@ -4878,6 +4996,8 @@ function mod:OnPostUpdate()
                 self.fusionEnsured[key] = true
                 self:EnsureFusionBolt(player)
             end
+            -- Avoid item configuration scans in render and during save restore.
+            if frame > 10 then self:UpdateEnergyMeter(player, key) end
             self:TrackSize(player)
             local ssNow = safe(function() return player.ShotSpeed end) or 1.0
             local ssPrev = self.lastShotSpeed[key]
@@ -4891,10 +5011,9 @@ function mod:OnPostUpdate()
             local hp = 0
             safe(function() hp = hp + (player:GetHearts() or 0) end)
             safe(function() hp = hp + (player:GetSoulHearts() or 0) end)
-            safe(function() hp = hp + (player:GetBlackHearts() or 0) end)
             safe(function() hp = hp + (player:GetBoneHearts() or 0) end)
             local prevHp = self.lastHp[key]
-            if prevHp and hp < prevHp and not safe(function() return player:IsDead() end) then
+            if not ModCallbacks.MC_POST_ENTITY_TAKE_DMG and prevHp and hp < prevHp and not safe(function() return player:IsDead() end) then
                 self.hurtStart[key] = frame
                 self.hurtUntil[key] = frame + 8
             end
@@ -4931,12 +5050,16 @@ end
 -- left alone.
 function mod:OnPreAddCostume(itemConfig, player)
     if player and self:IsZekrom(player) and itemConfig then
-        -- Big Mushroom c625 is allowed: its costume is replaced by the custom
-        -- big_isaac_zekrom costume in costumes2.xml.
-        if safe(function() return itemConfig.ID end) == 625 then return nil end
+        -- Only Zekrom uses the separately rendered giant sprite, and it is
+        -- drawn by DrawBody. The engine's big_isaac costume is blocked for the
+        -- same reason the item costumes are: it would stack a second body on
+        -- top of the drawn one for the whole Mega Mush effect.
+        -- (Returning true blocks the costume; the 02:26 log confirms the engine
+        -- never loaded the old zekrom_mega costume anm2.)
+        if safe(function() return itemConfig.ID end) == MEGA_MUSH_ID then return true end
         local t = safe(function() return itemConfig.Type end)
         if t == ItemType.ITEM_PASSIVE or t == ItemType.ITEM_TRINKET or t == ItemType.ITEM_ACTIVE then
-            return false
+            return true
         end
     end
 end
@@ -4977,14 +5100,15 @@ function mod:ResetPlayerState(player)
     self.statApplied[key] = nil
 end
 
-function mod:EnsureDrawSprite(key)
+function mod:EnsureDrawSprite(key, path)
+    path = path or DRAW_ANM2
     if self.drawSprites[key] ~= nil then return self.drawSprites[key] ~= false end
     local spr = safe(function() return Sprite() end)
     if not spr then
         self.drawSprites[key] = nil
         return false
     end
-    safe(function() spr:Load(DRAW_ANM2, true) end)
+    safe(function() spr:Load(path, true) end)
     local loaded = safe(function() return spr:IsLoaded() end)
     if loaded then
         self.drawSprites[key] = spr
@@ -4992,25 +5116,7 @@ function mod:EnsureDrawSprite(key)
         return true
     end
     self.drawSprites[key] = nil
-    self:Log("WARN: failed to load draw sprite " .. DRAW_ANM2)
-    return false
-end
-
-function mod:EnsureDrawSprite(key)
-    if self.drawSprites[key] ~= nil then return self.drawSprites[key] ~= false end
-    local spr = safe(function() return Sprite() end)
-    if not spr then
-        self.drawSprites[key] = nil
-        return false
-    end
-    safe(function() spr:Load(DRAW_ANM2, true) end)
-    if safe(function() return spr:IsLoaded() end) then
-        self.drawSprites[key] = spr
-        self:Log("body sprite loaded: " .. DRAW_ANM2)
-        return true
-    end
-    self.drawSprites[key] = nil
-    self:Log("WARN: failed to load body sprite " .. DRAW_ANM2)
+    self:Log("WARN: failed to load draw sprite " .. path)
     return false
 end
 
@@ -5035,13 +5141,6 @@ function mod:FixCostumeGraphics(player)
         end
     end
     return false
-end
-
-function mod:RemoveItemCostumes(player)
-    -- Remove only the starting items' costumes. A blanket loop / ClearCostumes()
-    -- can also drop the character's mod costume, so keep this targeted.
-    safe(function() player:TryRemoveCollectibleCostume(ID_BATTERY, true) end)
-    safe(function() player:TryRemoveTrinketCostume(TRINKET_BULB, true) end)
 end
 
 function mod:OnPlayerInit(player)
@@ -5091,18 +5190,21 @@ function mod:ResetLevelVisualState(player)
     self.bodyFrame[key] = nil
     self.deathStart[key] = nil
     self.drawSprites[key] = nil
+    self.drawSprites["giant:" .. key] = nil
+    self.currentAnim["giant:" .. key] = nil
     self.bodySprites[key] = nil
     self.costumeSprites[key] = nil
     self.bodyDrawnFrame[key] = nil
-    self.waterRenderFrame = nil
     self.pendingSetup[key] = true
 end
 
 function mod:OnNewLevel()
     self.forceLevelReset = true
-    if self.endingGuard == "scene" and not self.pendingNightmareEnding then
+    if (self.endingGuard == "scene" or self.endingGuard == "chest")
+        and not self.pendingNightmareEnding then
+        local stale = self.endingGuard
         self.endingGuard = nil
-        self:Log("cleared stale scene ending guard on new level")
+        self:Log("cleared stale ending guard on new level: " .. tostring(stale))
     end
     self:Log("new level begin")
     self:ResolveTypes()
@@ -5123,9 +5225,6 @@ function mod:OnNewLevel()
     self.boltRoomIdx = {}
     self.voltThreshold = {}
     self.boltLadderActive = {}
-    self.activeTotalSeen = {}
-    self.bumChargeGuard = {}
-    self.collecting = {}
     self.lastChargeGainFrame = {}
     local game = Game()
     if not game then return end
@@ -5163,9 +5262,12 @@ function mod:OnPreGameExit(shouldSave)
 end
 
 function mod:OnGameStarted(isContinued)
+    self.bumUpdate, self.bumCoinBefore = nil, nil
     self:Log("game start begin continued=" .. tostring(isContinued))
     self:ResolveTypes()
     self.runSerial = self.runSerial + 1
+    self.clawInventoryFrame = nil
+    self.energyMeters = {}
     self.energy = {}
     self.tearVolley = {}
     self.knifeVolley = {}
@@ -5185,7 +5287,6 @@ function mod:OnGameStarted(isContinued)
     self.jacobWaves = {}
     self.leadPencilCount = {}
     self.greedEyeCount = {}
-    self.rechargePending = {}
     self.boltInitialized = {}
     self.continuedRun = isContinued == true
     self.voltDamage = {}
@@ -5207,9 +5308,6 @@ function mod:OnGameStarted(isContinued)
     self.boltFirstUsed = {}
     self.boltRoomIdx = {}
     self.boltLadderActive = {}
-    self.activeTotalSeen = {}
-    self.bumChargeGuard = {}
-    self.collecting = {}
     self.lastChargeGainFrame = {}
     self.greedWave = nil
     self.initDone = {}
@@ -5233,7 +5331,6 @@ function mod:OnGameStarted(isContinued)
     self.packCount = {}
     self.killCount = {}
     self.rings = {}
-    self.swingState = {}
     self.costumeFixed = {}
     self.glowFixed = {}
     self.invincibleShield = {}
@@ -5244,16 +5341,14 @@ function mod:OnGameStarted(isContinued)
     self.invincibleCache = {}
     self.costumeSprites = {}
     self.bodySprites = {}
+    self.cacheFrame, self.clawTargets = -1, nil
     self.drawSprites = {}
     self.currentAnim = {}
     self.bodyFrame = {}
-    self.renderTick = 0
     self.renderDrawn = {}
     self.transitionBodyFrame = {}
     self.bodyDrawnFrame = {}
     self.lastPostRenderFrame = -100
-    self.waterRenderFrame = nil
-    self.waterReflectFrame = nil
     self.forceLevelReset = nil
     self.forceLevelResetAt = nil
     self.wasDiceRoom = false
@@ -5300,10 +5395,6 @@ function mod:OnGameStarted(isContinued)
 end
 
 -- ============================================================ rendering
-function mod:OnPreRender()
-    self.renderTick = (self.renderTick or 0) + 1
-end
-
 function mod:OnPlayerRender(player, offset)
     if self:EndingGuardActive() then return end
     if not player or not self:IsZekrom(player) then return end
@@ -5319,15 +5410,12 @@ function mod:OnPlayerRender(player, offset)
     local rlStage = safe(function() return rl:GetStage() end)
     if rrType == 0 or (rlStage and rlStage <= 0) then return end
 
-    -- The engine calls this once per water pass. Remember whether this frame
-    -- had a water pass; the body itself is drawn once from MC_POST_RENDER.
-    local rm = 0
-    safe(function() rm = game:GetRoom():GetRenderMode() end)
-    if rm == 3 or rm == 4 or rm == 5 then
-        self.waterRenderFrame = game:GetFrameCount()
-    end
-
-    self:DrawBody(player)
+    -- Only the above-water pass uses the same screen space as WorldToScreen.
+    local rm = safe(function() return rr:GetRenderMode() end) or 0
+    if rm == 2 or rm == 4 or rm == 5 then return end
+    if rm == 3 then self:DrawClaws(player, true) end
+    self:DrawBody(player, rm == 3)
+    self:DrawClaws(player, false)
     self:RenderShield(player)
 
     -- Mirror world: never flip the character sprite, no extra reflection copy.
@@ -5365,38 +5453,104 @@ function mod:EnsureGlowLayer(player)
     end
 end
 
-function mod:DrawBody(player)
+local function motionPose(ps, name, frame)
+    if not name then return end
+    local n = name:lower()
+    local warp = n:find("teleport", 1, true)
+    if not warp and not n:find("jump", 1, true) then return end
+    local len = safe(function() return ps:GetCurrentAnimationData():GetLength() end) or 20
+    local t = math.min(1, math.max(0, frame / math.max(1, len - 1)))
+    if warp then
+        if n:find("down", 1, true) or n:find("in", 1, true) then
+            t = 1 - t
+        elseif not n:find("up", 1, true) and not n:find("out", 1, true) then
+            t = math.sin(math.pi * t)
+        end
+        return "HeadDownCharge", math.floor(t * 11), 1 - .96*t, 1 + .6*t,
+            26*t, Color(1,1,1,1-t*t,0,.5*t,.8*t), math.floor(19*t)
+    end
+    local h = 4*t*(1-t)
+    if n:find("out", 1, true) or n:find("up", 1, true) then
+        h = t*(2-t)
+    elseif n:find("in", 1, true) or n:find("down", 1, true) then
+        h = 1-t*t
+    end
+    local squash = math.sin(3*math.pi*t)
+    return "WalkDown", math.floor(t*6)%6, 1+.12*squash, 1-.14*squash, 34*h, nil, math.floor(19*t)
+end
+
+
+function mod:DrawBody(player, inWater)
     local game = Game()
     if not game then return end
     local key = cid(player)
     if not self.deathStart then self.deathStart = {} end
     self:EnsureGlowLayer(player)
-    if not self:EnsureDrawSprite(key) then return end
-    local spr = self.drawSprites[key]
     local ps = safe(function() return player:GetSprite() end)
     local panim = ps and safe(function() return ps:GetAnimation() end)
+    local state = player:GetData()
+    local since = game:GetFrameCount() - (state.zkMegaStart or -100)
+    local giant = safe(function() return player:GetEffects():HasCollectibleEffect(MEGA_MUSH_ID) end)
+        or (ps and safe(function() return ps:GetFilename():lower():find("big_isaac", 1, true) end))
+        or (panim == "TransformBack" and state.zkWasGiant)
+        or (panim == "Transform" and since >= 0 and since < 45)
+    state.zkWasGiant = giant == true or type(giant) == "number"
+    -- Grow / shrink tween. The old morph ran through Transform / TransformBack
+    -- frames of the dropped mega_armor.anm2; the same poses now come from the
+    -- body sheet, so the size change is interpolated instead of swapped.
+    local target = giant and 1 or 0
+    local gt = state.zkGiantT or target
+    gt = gt + (target - gt) * .18
+    if math.abs(target - gt) < .02 then gt = target end
+    state.zkGiantT = gt
+    local hd = gt > .02
+    local slot = key
+    if hd and self:EnsureDrawSprite("giant:" .. key, GIANT_ANM2) then
+        slot = "giant:" .. key
+    else
+        -- Missing HD sheet (or not giant): the native sheet is drawn at full
+        -- scale, so the sheet factor must not be applied to it.
+        hd = false
+    end
+    if slot == key and not self:EnsureDrawSprite(key) then return end
+    local spr = self.drawSprites[slot]
     local pframe = ps and (safe(function() return ps:GetFrame() end) or 0) or 0
-    if panim == "Appear" then panim = "WakeUp" end
+    local pose, index, sx, sy, lift, tint, motionFrame = motionPose(ps, panim, pframe)
     local now = 0
     safe(function() now = game:GetFrameCount() end)
     local anim, frame = "HeadDown", pframe
     local dead = safe(function() return player:IsDead() end) == true
+    local expression,idx,flash=self:Expression(player,panim,pframe,now)
     if dead then
         self.deathStart[key] = self.deathStart[key] or now
         local elapsed = now - self.deathStart[key]
-        if elapsed < 54 then
-            anim = "Death"
-            frame = math.min(17, math.max(0, math.floor(elapsed / 3)))
+        if elapsed < 24 then
+            anim, frame = "Death", math.floor(elapsed / 2)
         else
             anim, frame = "Dead", 0
         end
-    elseif panim == "Hurt" or panim == "Death" or panim == "Dead" or panim == "WakeUp" then
+    elseif panim == "Appear" or panim == "WakeUp" then
+        -- Follow the player animation directly so an interrupted entrance
+        -- immediately hands control back to movement or combat.
+        anim, frame = "WakeUp", math.min(39, pframe)
+        sx, sy, lift, tint = nil, nil, nil, nil
+    elseif pose then
+        anim, frame = pose, index
+    elseif panim == "Death" or panim == "Dead" then
         self.deathStart[key] = nil
         anim, frame = panim, pframe
     elseif now <= (self.hurtUntil[key] or -1) then
         anim = "Hurt"
         local elapsed = now - (self.hurtStart[key] or now)
         frame = math.min(1, math.floor(elapsed / 4))
+    elseif panim=="Hurt" or panim=="Hit" then
+        anim,frame="Hurt",math.min(1,math.floor(pframe/4))
+    elseif expression and expression:match("^Head%a+Charge$") then
+        anim,frame=expression,idx
+    elseif expression and self:EnsureDrawSprite("gesture:"..key,gestures) then
+        slot="gesture:"..key
+        spr=self.drawSprites[slot]
+        anim,frame,tint=expression,idx,flash
     elseif now <= (self.attackUntil[key] or -1) then
         local kind = self.attackAnim[key] or "Shoot"
         anim = "Head" .. (self.attackDir[key] or "Down") .. kind
@@ -5407,27 +5561,93 @@ function mod:DrawBody(player)
     elseif panim and HAVE_ANIM[panim] then
         anim, frame = panim, pframe
     end
+    if anim == "HeadDown" then frame = 0 end
     if not dead then self.deathStart[key] = nil end
-    if self.currentAnim[key] ~= anim then
+    if dead then sx, sy, lift, tint = nil, nil, nil, nil end
+    if self.currentAnim[slot] ~= anim then
         safe(function() spr:Play(anim, true) end)
-        self.currentAnim[key] = anim
+        self.currentAnim[slot] = anim
     end
-    safe(function() spr:SetFrame(frame) end)
-    local sc = safe(function() return math.abs(player.SpriteScale.X) end) or 1.15
-    if sc < 0.5 then sc = 0.5 elseif sc > 2.5 then sc = 2.5 end
-    safe(function() spr.Scale = Vector(sc, sc) end)
-    local sp = safe(function() return Isaac.WorldToScreen(player.Position) end)
-    if not sp then return end
-
-    local inWater = self.waterRenderFrame == now
+    safe(function() spr:SetFrame(anim, frame) end)
+    local baseSc = math.abs(player.SpriteScale.X)
+    baseSc = math.max(.5, math.min(2.5, baseSc))
+    -- worldSc is the on-screen body size, drawSc converts it to the sheet that
+    -- is actually being drawn: the HD sheet is GIANT_SHEET_FACTOR times denser,
+    -- so the same on-screen size needs a smaller scale value. Gesture sprites
+    -- and the fallback body sheet are native resolution and keep full scale.
+    local worldSc = baseSc + (GIANT_SCALE - baseSc) * gt
+    local usingHd = slot == "giant:" .. key
+    local drawSc = usingHd and worldSc / GIANT_SHEET_FACTOR or worldSc
+    local function drawAt(point)
+        spr:Render(point, Vector.Zero, Vector.Zero)
+    end
+    local sp = Isaac.WorldToScreen(player.Position)
+    local y = Vector(0, (lift or 0)*worldSc)
+    local xScale, yScale = drawSc*(sx or 1), drawSc*(sy or 1)
     if inWater then
-        safe(function() spr.Scale = Vector(sc, -sc) end)
-        safe(function() spr.Color = Color(0.6, 0.8, 1.0, 0.35) end)
-        safe(function() spr:Render(sp, Vector(0, 0), Vector(0, 0)) end)
-        safe(function() spr.Scale = Vector(sc, sc) end)
-        safe(function() spr.Color = Color(1, 1, 1, 1) end)
+        spr.Scale = Vector(xScale, -yScale)
+        spr.Color = Color(.6,.8,1,.35*(tint and tint.A or 1))
+        safe(drawAt, sp+y)
     end
-    safe(function() spr:Render(sp, Vector(0, 0), Vector(0, 0)) end)
+    spr.Scale = Vector(xScale, yScale)
+    spr.Color = tint or Color(1,1,1,1)
+    safe(drawAt, sp-y)
+    if not dead and not pose then self:Details(player,anim,now,sp-y,worldSc,giant) end
+end
+
+-- Cache the tile sequence until the capacity or charge changes. Each base
+-- bank and four-cell extension takes one draw, independent of filled cells.
+function mod:UpdateEnergyMeter(player, key)
+    local cells, rows = self:GetEnergyLayout(player)
+    local value = math.max(0, math.floor(self:GetEnergy(key)))
+    self.energyMeters = self.energyMeters or {}
+    local old = self.energyMeters[key]
+    if old and old.cells == cells and old.rows == rows and old.value == value then return end
+    local pitch = cells <= 14 and 8 or cells <= 26 and 5 or 3
+    local meter = { cells=cells, rows=rows, value=value, parts={} }
+    local function put(name, x, y)
+        meter.parts[#meter.parts+1] = { name=name, x=x, y=y }
+    end
+    for row = 0, rows-1 do
+        local bank = row == 0 and "A" or "B"
+        local x, i = 15, 0
+        while i < cells do
+            local n = i == 0 and 6 or 4
+            local filled = math.max(0, math.min(n, value - row*cells - i))
+            put(bank .. pitch .. "x" .. n .. "f" .. filled, x, row*12)
+            x, i = x + pitch*n + 1, i+n
+        end
+        put("Cap" .. bank, x, row*12)
+        meter.width = x+5
+    end
+    put("Core", 0, rows == 1 and -2 or 4)
+    self.energyMeters[key] = meter
+end
+
+function mod:DrawEnergyMeter(meter, x, y, maxWidth)
+    if not meter then return end
+    if self.energySprite == nil then
+        self.energySprite = safe(function()
+            local spr = Sprite()
+            spr:Load("gfx/ui/zekrom_meter.anm2", true)
+            if spr:IsLoaded() then return spr end
+        end) or false
+    end
+    local spr = self.energySprite
+    local cap = meter.cells * meter.rows
+    local scale = math.min(1, maxWidth/meter.width)
+    if spr then
+        spr.Scale = Vector(scale, 1)
+        for _, part in ipairs(meter.parts) do
+            spr:SetFrame(part.name, 0)
+            spr:Render(Vector(x+math.floor(part.x*scale+.5), y+part.y), Vector.Zero, Vector.Zero)
+        end
+    end
+    -- Report overflow after an item loss without mutating stored energy.
+    if not spr or scale < 1 or meter.value > cap then
+        local offset = spr and math.ceil(meter.width*scale)+3 or 0
+        Isaac.RenderText(meter.value .. "/" .. cap, x+offset, y, .75, .95, 1, 1)
+    end
 end
 
 function mod:OnRenderHUD()
@@ -5448,43 +5668,17 @@ function mod:OnRenderHUD()
             self:DrawBody(p)
         end
     end
-    local player = nil
-    for i = 0, count - 1 do
-        local p = safe(function() return Isaac.GetPlayer(i) end)
-        if p and self:IsZekrom(p) then player = p break end
-    end
-    if not player then return end
-
-    if self.hudSprite == nil then
-        local spr = safe(function() return Sprite() end)
-        local ok = spr and safe(function()
-            spr:Load("gfx/ui/energy_icon.anm2", true)
-            return spr:IsLoaded()
-        end)
-        if ok then
-            safe(function() spr:Play("Icon", true) end)
-            self.hudSprite = spr
-        else
-            self.hudSprite = false
+    if safe(function() return game:GetHUD():IsVisible() end) == false then return end
+    local w,h = Isaac.GetScreenWidth(), Isaac.GetScreenHeight()
+    local x,y = math.floor(w*.13)-8, math.floor(h*.23)-6
+    for i = 0, count-1 do
+        local p = Isaac.GetPlayer(i)
+        local meter = self.energyMeters and self.energyMeters[i]
+        if meter and p and self:IsZekrom(p) and not p:IsDead() then
+            self:DrawEnergyMeter(meter, x, y, math.floor(w*.35))
+            y = y + meter.rows*12 + 6
         end
     end
-
-    local W = safe(function() return Isaac.GetScreenWidth() end) or 1280
-    local H = safe(function() return Isaac.GetScreenHeight() end) or 720
-    local scale = math.max(1.0, W / 1280.0)
-    local x = math.floor(W * 0.130)
-    local y = math.floor(H * 0.230)
-
-    if self.hudSprite then
-        safe(function()
-            self.hudSprite.Scale = Vector(scale, scale)
-            self.hudSprite:Render(Vector(x, y), Vector(0, 0), Vector(0, 0))
-        end)
-    end
-    local value = math.floor(self:GetEnergy(player))
-    safe(function()
-        Isaac.RenderText(tostring(value), x + 20, y - 6, 1.0, 0.9, 0.2, 255)
-    end)
 end
 
 function mod:TrackBombs()
@@ -5616,6 +5810,9 @@ function mod:OnLaserUpdate(laser)
     local spawner = safe(function() return laser.SpawnerEntity end)
     local player = spawner and safe(function() return spawner:ToPlayer() end)
     if not player or not self:IsZekrom(player) then return end
+    if laser.Variant~=LaserVariant.TRACTOR_BEAM and (laser.FrameCount<3 or not safe(function() return laser:IsCircleLaser() end)) then
+        self:MouthShot(player,Vector.FromAngle(laser.AngleDegrees))
+    end
     if safe(function() return player:HasCollectible(68) end) == true
         and not self:HasClawOverride(player) then
         safe(function() laser:Remove() end)
@@ -6284,6 +6481,15 @@ if ModCallbacks.MC_POST_NIGHTMARE_SCENE_SHOW then
         elseif argDogma ~= nil then
             isDogma = argDogma
         end
+        if not isDogma and mod:IsZekrom(Isaac.GetPlayer(0)) then
+            safe(function()
+                local sleeper = NightmareScene.GetPlayerExtraPortraitSprite()
+                if sleeper then
+                    sleeper:Load("gfx/ui/stage/zekrom_sleep.anm2", true)
+                    sleeper:Play("Sleep", true)
+                end
+            end)
+        end
         local stage = safe(function() return Game():GetLevel():GetStage() end) or 0
         mod:Log("nightmare show arg1=" .. tostring(a) .. " arg2=" .. tostring(b)
             .. " dogma=" .. tostring(isDogma) .. " stage=" .. tostring(stage))
@@ -6317,6 +6523,7 @@ if ModCallbacks.MC_POST_ADD_COLLECTIBLE then
     mod:AddCallback(ModCallbacks.MC_POST_ADD_COLLECTIBLE,
         function(_, itemId, _charge, _firstTime, _slot, _varData, player)
             mod.batteryCount = {}
+            mod.clawInventoryFrame = nil
             if player and mod:IsZekrom(player)
                 and (itemId == 490 or itemId == 585) then
                 mod.pendingOneShotCharge[cid(player)] = true
@@ -6326,7 +6533,59 @@ end
 if ModCallbacks.MC_POST_ADD_TRINKET then
     mod:AddCallback(ModCallbacks.MC_POST_ADD_TRINKET, function() mod.batteryCount = {} end)
 end
-mod:AddCallback(ModCallbacks.MC_PRE_PLAYER_UPDATE, function(_, player) mod:OnPrePlayerUpdate(player) end)
+for _, hook in ipairs({ "MC_POST_TRIGGER_COLLECTIBLE_REMOVED", "MC_POST_REMOVE_INNATE_TRINKET" }) do
+    if ModCallbacks[hook] then
+        mod:AddCallback(ModCallbacks[hook], function()
+            mod.batteryCount = {}
+            mod.clawInventoryFrame = nil
+        end)
+    end
+end
+if ModCallbacks.MC_PRE_TEAR_RENDER then
+    mod:AddCallback(ModCallbacks.MC_PRE_TEAR_RENDER,function(_,e,o)
+        return (safe(function() return mod:DrawStone(e,o,true) end))
+    end,TearVariant.FETUS or 50)
+end
+if ModCallbacks.MC_PRE_FAMILIAR_RENDER then
+    for _,variant in ipairs({FamiliarVariant.GUILLOTINE or 68,FamiliarVariant.SCISSORS or 78,FamiliarVariant.DECAP_ATTACK or 243}) do
+        mod:AddCallback(ModCallbacks.MC_PRE_FAMILIAR_RENDER,function(_,e,o)
+            return (safe(function() return mod:DrawStone(e,o,false) end))
+        end,variant)
+    end
+end
+if ModCallbacks.MC_POST_ENTITY_TAKE_DMG then
+    mod:AddCallback(ModCallbacks.MC_POST_ENTITY_TAKE_DMG,function(_,e,amount,flags)
+        local p=e:ToPlayer()
+        if p and mod:IsZekrom(p) and amount>0 and (flags & DamageFlag.DAMAGE_FAKE)==0 then
+            local k,t=cid(p),Game():GetFrameCount()
+            mod.hurtStart[k],mod.hurtUntil[k]=t,t+7
+        end
+    end,EntityType.ENTITY_PLAYER)
+end
+if ModCallbacks.MC_POST_BOMB_INIT then
+    mod:AddCallback(ModCallbacks.MC_POST_BOMB_INIT,function(_,b)
+        if b.SpawnerEntity and b.Velocity:Length()>0.01 then mod:MouthShot(b.SpawnerEntity:ToPlayer(),b.Velocity) end
+    end)
+end
+mod:AddCallback(ModCallbacks.MC_PRE_PLAYER_UPDATE, function(_, player)
+    if not mod:EndingGuardActive() and mod:IsZekrom(player) then
+        local holdingItem = mod:IsHoldingAttackItem(player)
+        player:GetData().zkHoldingClawFrame = holdingItem and Game():GetFrameCount() or nil
+        mod:TrackHeldActive(player)
+    end
+    mod:OnPrePlayerUpdate(player)
+end)
+mod:AddCallback(ModCallbacks.MC_POST_NEW_ROOM, function()
+    mod.cacheFrame, mod.clawTargets = -1, nil
+    for i=0,Game():GetNumPlayers()-1 do
+        local p=Isaac.GetPlayer(i)
+        if p and mod:IsZekrom(p) then
+            local d=p:GetData()
+            d.zkSwings = nil
+            d.zkHits,d.zkPose,d.zkFire,d.zkHeld=nil,nil,nil,nil
+        end
+    end
+end)
 mod:AddCallback(ModCallbacks.MC_POST_NEW_LEVEL, function() mod:OnNewLevel() end)
 mod:AddCallback(ModCallbacks.MC_PRE_ROOM_TRIGGER_CLEAR, function() mod:OnPreRoomTriggerClear() end)
 mod:AddCallback(ModCallbacks.MC_POST_ROOM_TRIGGER_CLEAR, function() mod:OnPostRoomTriggerClear() end)
@@ -6369,10 +6628,32 @@ if ModCallbacks.MC_PRE_PLAYER_ADD_COSTUME then
     mod:AddCallback(ModCallbacks.MC_PRE_PLAYER_ADD_COSTUME,
         function(_, itemConfig, player, stateOnly) return mod:OnPreAddCostume(itemConfig, player, stateOnly) end)
 end
+mod:AddCallback(ModCallbacks.MC_POST_PICKUP_UPDATE, function(_, pickup)
+    if pickup.Variant ~= PICKUP_BATTERY and pickup.Variant ~= PickupVariant.PICKUP_KEY then return end
+    local collected = pickup:GetData().zkCollected
+    if collected and (pickup:GetSprite():IsFinished("Collect") or Game():GetFrameCount() - collected > 30) then
+        pickup:Remove()
+    end
+end)
+local batteryBum = SlotVariant and SlotVariant.BATTERY_BUM or 13
+for callback, handler in pairs({
+    MC_PRE_SLOT_COLLISION = mod.OnBatteryBumCollision,
+    MC_POST_SLOT_COLLISION = mod.OnBatteryBumPaid,
+    MC_PRE_SLOT_UPDATE = mod.BeforeBatteryBumUpdate,
+    MC_POST_SLOT_UPDATE = mod.AfterBatteryBumUpdate,
+}) do
+    if ModCallbacks[callback] then mod:AddCallback(ModCallbacks[callback], handler, batteryBum) end
+end
+mod:AddCallback(ModCallbacks.MC_POST_EFFECT_INIT,
+    function(_, effect) mod:OnPostEffectInit(effect) end)
 
 mod:ResolveTypes()
 mod:Log("init ok; player=" .. tostring(playerType) .. " bolt=" .. tostring(boltId)
     .. " swing=" .. tostring(swingVariant))
+
+-- Exposed for the optional regression harness in tools/regression: it reads
+-- mod.energy / GetClawBaseDamage to assert internal state without the game UI.
+_G.ZEKROM_MOD = mod
 
 -- ---------- PERF end probes (perf agent)
 -- 必须注册在本 mod 所有同类回调之后：Isaac 按注册顺序触发同一 mod 的回调，

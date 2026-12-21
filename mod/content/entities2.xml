@@ -4,7 +4,7 @@
         name="ZekromSwing"
         id="1000"
         variant="1870001"
-        anm2path="effects/zekrom_swing.anm2"
+        anm2path="effects/zekrom_flux.anm2"
         baseHP="0"
         boss="0"
         champion="0"

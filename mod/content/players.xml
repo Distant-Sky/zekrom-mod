@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<players root="gfx/characters/costumes/" portraitroot="gfx/ui/stage/" nameimageroot="gfx/ui/boss/">
+<players root="gfx/characters/costumes/" portraitroot="gfx/ui/boss/" nameimageroot="gfx/ui/boss/" bigportraitroot="gfx/ui/stage/">
     <player
         name="Zekrom"
         skin="character_zekrom.png"
@@ -7,6 +7,7 @@
         blackhearts="6"
         items=""
         trinket="100"
-        portrait="playerportrait_zekrom.png"
-        nameimage="playername_zekrom.png" />
+        bigportrait="playerportrait_zekrom.png"
+        nameimage="zekrom_vs.png"
+        modcostume="2000" />
 </players>

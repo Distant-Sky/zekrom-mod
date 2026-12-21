@@ -4,7 +4,7 @@
         id="1000"
         name="Fusion Bolt"
         description="Crash the sky with lightning."
-        gfx="collectibles_fusionbolt.png"
+        gfx="fusion_bolt_core.png"
         maxcharges="600"
         chargetype="timed" />
 </items>

@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <items>
-    <item id="733" quality="3" tags="battery offensive" />
+    <!-- Fusion Bolt is id 1000. The battery tag was removed on purpose:
+         GetBatteryIds only scans 1..800 today, but keeping the tag would make
+         the energy cap silently +4 if that range is ever widened. -->
+    <item id="1000" quality="3" tags="offensive" />
 </items>

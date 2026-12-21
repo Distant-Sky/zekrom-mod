@@ -1,17 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <costumes anm2root="gfx/characters/">
+    <!-- id 2000: avoids Fiend Folio's costume id=1 (both registered a
+         type="none" id=1, the higher priority one wins and would replace
+         Fiend Folio's dad transformation). The body is rendered from the
+         anm2 path, so the numeric id is not referenced by Lua. -->
     <costume
-        id="1"
+        id="2000"
         name="zekrom"
         anm2path="costume_zekrom.anm2"
         type="none"
         priority="999" />
-    <costume
-        id="625"
-        name="big_isaac_zekrom"
-        anm2path="big_isaac_zekrom.anm2"
-        type="active"
-        priority="1000"
-        isFlying="true"
-        hasSkinAlt="true" />
 </costumes>
