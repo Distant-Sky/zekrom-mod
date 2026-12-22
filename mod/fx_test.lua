@@ -90,7 +90,7 @@ function mod:RenderShield() end
 mod.drawSprites={}
 function Sprite()
  local spr={}
- function spr:Load(path) assert(path=="gfx/effects/zekrom_flux.anm2") end
+ function spr:Load(path) assert(path=="gfx/effects/zekrom_flux.anm2" or path=="gfx/effects/zekrom_flux_water.anm2") self.sheet=path end
  function spr:IsLoaded() return true end
  function spr:GetFilename() return "zekrom_flux.anm2" end
  function spr:SetFrame(name,frame) self.name,self.frame=name,frame end
@@ -126,9 +126,13 @@ for i=0,7 do
    assert(near(reflection.pos.X,body.pos.X) and near(reflection.pos.Y,body.pos.Y))
    assert(near(body.scale.X*96,(reach+25)*.65) and body.scale.Y>0)
    assert(near((body.r-angle-90+180)%360-180,0))
-   -- The reflection is the rotated sheet mirrored in Y only: the same rotation
-    -- with a negated Y scale. Negating the rotation too would double-mirror it.
-    assert(reflection.scale.Y==-body.scale.Y and near(reflection.r,body.r))
+    -- The reflection draws the pre-flipped sheet (pivots mirrored with it):
+   -- negated rotation, positive uniform scale. No negative Y scale, so the
+   -- result no longer depends on the engine's rotation/scale order.
+   assert(reflection.sprite.sheet=="gfx/effects/zekrom_flux_water.anm2")
+   assert(body.sprite.sheet=="gfx/effects/zekrom_flux.anm2")
+   assert(near(reflection.scale.X,body.scale.X) and near(reflection.scale.Y,body.scale.Y))
+   assert(reflection.scale.Y>0 and near((reflection.r+angle+90+180)%360-180,0))
    assert(near(reflection.alpha,body.alpha*.35))
    for _,mode in ipairs({0,1}) do
     draws={}

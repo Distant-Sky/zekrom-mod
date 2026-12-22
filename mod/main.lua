@@ -3,14 +3,15 @@
  Zekrom (捷克罗姆) — The Binding of Isaac: Repentance+
  Requires REPENTOGON.
 
- 0.10.8 draws the Mega Mush giant from the ordinary Zekrom sheet upscaled 2x,
- triples the claw range while the effect lasts, and keeps the shield off the
- Mega Mush invincibility.
+ 0.10.9 fixes the playtest reports: the water claw reflection draws a
+ pre-mirrored sheet instead of relying on a negative scale plus rotation, the
+ sleeping portrait matches the vanilla frame geometry, and the ending guard
+ only pauses on the ending after the Beast dies.
 ================================================================================
 ]]
 
 local mod = RegisterMod("Zekrom", 1)
-mod.VERSION = "0.10.8"
+mod.VERSION = "0.10.9"
 
 -- ============================================================ constants
 local ZEKROM_NAME   = "Zekrom"
@@ -2832,10 +2833,11 @@ function mod:DrawClaws(player, reflection)
     local claws = player:GetData().zkSwings
     if not claws or #claws == 0 then return end
     local key = reflection and "clawReflection" or "clawBody"
-    if not self:EnsureDrawSprite(key, "gfx/effects/zekrom_flux.anm2") then return end
+    local sheet = reflection and "gfx/effects/zekrom_flux_water.anm2"
+        or "gfx/effects/zekrom_flux.anm2"
+    if not self:EnsureDrawSprite(key, sheet) then return end
     local sprite = self.drawSprites[key]
     local now = Game():GetFrameCount()
-    local sign = reflection and -1 or 1
     for i = #claws, 1, -1 do
         local claw = claws[i]
         local age = now - claw.startFrame
@@ -2847,14 +2849,18 @@ function mod:DrawClaws(player, reflection)
             local start = Isaac.WorldToScreen(claw.origin)
             local axis = Isaac.WorldToScreen(claw.tip) - start
             local size = axis:Length() / 96
+            local base = axis:GetAngleDegrees() + 90
             sprite:SetFrame(claw.animation, age)
-            -- The engine applies the scale AFTER the rotation, so the water
-            -- reflection is the vertically flipped image of the rotated sheet:
-            -- keep the rotation and flip only Y. Negating the rotation as well
-            -- mirrors twice and leaves the reflection pointing the opposite
-            -- way (confirmed in-game on 0.10.6).
-            sprite.Rotation = axis:GetAngleDegrees() + 90
-            sprite.Scale = Vector(size, sign * size)
+            -- The reflection draws zekrom_flux_water.anm2, the vertically
+            -- flipped copy of the claw sheet with every pivot mirrored. The
+            -- mirror is therefore carried by the artwork, leaving only a
+            -- negated rotation and a positive uniform scale on the sprite.
+            -- Those commute, so the result is the exact vertical mirror of the
+            -- body image whichever order the engine applies rotation and
+            -- scale; the old negative-Y-scale trick depended on that order
+            -- and came out wrong for horizontal swings in game.
+            sprite.Rotation = reflection and -base or base
+            sprite.Scale = Vector(size, size)
             sprite.Color = reflection and claw.reflection or claw.color
             sprite:Render(start, Vector.Zero, Vector.Zero)
         end
@@ -6493,13 +6499,18 @@ if ModCallbacks.MC_POST_NIGHTMARE_SCENE_SHOW then
         local stage = safe(function() return Game():GetLevel():GetStage() end) or 0
         mod:Log("nightmare show arg1=" .. tostring(a) .. " arg2=" .. tostring(b)
             .. " dogma=" .. tostring(isDogma) .. " stage=" .. tostring(stage))
-        -- Dogma/Beast only exist on stage 13; ignore all other scenes.
+        -- Only the ending after the Beast dies may pause the mod on stage 13.
+        -- The Dogma nightmare scene is also shown when sleeping in Home's bed
+        -- and around the Dogma fight; that scene is not an ending and the run
+        -- continues, so triggering the guard on isDogma froze the mod in Home.
         if stage ~= 13 then
             mod:Log("nightmare show ignored: not stage13")
-        elseif (isDogma == true or mod.pendingNightmareEnding) and not mod:EndingGuardActive() then
+        elseif mod.pendingNightmareEnding and not mod:EndingGuardActive() then
             mod.pendingNightmareEnding = nil
             mod.endingGuard = "scene"
             mod:Log("nightmare cutscene start: guard on")
+        elseif isDogma then
+            mod:Log("dream show is dogma without a Beast death: guard off")
         end
     end)
 end

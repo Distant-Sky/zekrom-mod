@@ -1,6 +1,13 @@
-# Zekrom 0.10.8
+# Zekrom 0.10.9
 
 适用于 Repentance+ 和 REPENTOGON，基线为 0.9.37。解压到 mods/zekrom，确认 main.lua 与 metadata.xml 位于该目录的第一层。请保留旧版备份，避免同时启用两个版本。
+
+## 0.10.9 试玩反馈修复
+
+- 水面爪击倒影：新增竖直镜像图集 `gfx/effects/zekrom_flux_water.anm2` 与 `zekrom_flux_water.png`（由 `tools/make_water_claw.py` 从 zekrom_flux 生成，117 帧的 YCrop 与 YPivot 全部镜像）。倒影精灵改为绘制这张镜像图集，只设反向旋转 `-(角度+90)` 与正向等比缩放，不再使用负 Y 缩放。0.10.6 的“反转旋转 + 负 Y”和 0.10.8 的“仅负 Y”都依赖引擎旋转/缩放的叠加顺序，两次实机反馈都仍然上下反；反向旋转与等比缩放可交换，结果固定为本体沿爪子起点水平线的垂直镜像。
+- 睡觉立绘：`gfx/ui/stage/zekrom_sleep.anm2` 的帧几何改为对齐原版噩梦场景 PlayerAlt 层：XPosition 0、YPosition 29、XPivot 72、YPivot 48（原为 101）、144×144。`playerportrait_zekrom.png` 的龙身同步从画布中上部（y 43–100）下移到画布下沿（y 84–141），与原版睡觉立绘同高同底，修复过场里黑龙睡觉动画跑到屏幕左上角的问题。
+- 结局保护：stage 13 的噩梦过场守卫只在本次流程击杀过祸兽（`pendingNightmareEnding`）时开启。在家（stage 13）的床上睡觉或教条/祸兽过渡的 Dogma nightmare 场景不再触发守卫，修复在过场中被错误冻结的问题。
+- fx_test 倒影断言同步：倒影使用独立镜像图集、旋转取负、缩放为正且与本体一致。
 
 ## 0.10.8 巨化重做
 
