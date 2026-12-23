@@ -3,15 +3,12 @@
  Zekrom (捷克罗姆) — The Binding of Isaac: Repentance+
  Requires REPENTOGON.
 
- 0.10.9 fixes the playtest reports: the water claw reflection draws a
- pre-mirrored sheet instead of relying on a negative scale plus rotation, the
- sleeping portrait matches the vanilla frame geometry, and the ending guard
- only pauses on the ending after the Beast dies.
+ 0.10.10 registers Zekrom portraits for co-op selection and EID.
 ================================================================================
 ]]
 
 local mod = RegisterMod("Zekrom", 1)
-mod.VERSION = "0.10.9"
+mod.VERSION = "0.10.10"
 
 -- ============================================================ constants
 local ZEKROM_NAME   = "Zekrom"
@@ -6420,24 +6417,27 @@ end
 
 if ModCallbacks.MC_POST_MODS_LOADED then
     mod:AddCallback(ModCallbacks.MC_POST_MODS_LOADED, function()
-        -- EID is optional: without it this whole block is a no-op.
-        if not EID or not EID.addDescriptionModifier then return end
+        if not EID then return end
         local zType = safe(function() return Isaac.GetPlayerTypeByName(ZEKROM_NAME) end)
         if not zType or zType == 0 then return end
-        -- Register the custom avatar so {{Player}} renders the Zekrom face
-        -- instead of the placeholder EID draws for unknown characters.
+        local portraitMarkup = ZEKROM_NAME
         if EID.addIcon then
             local okIcon = safe(function()
                 local iconSpr = Sprite()
                 iconSpr:Load("gfx/ui/zekrom_icon_eid.anm2", true)
                 if not iconSpr:IsLoaded() then return false end
+                EID:addIcon("ZekromPortrait", "Idle", 0, 16, 16, 0, 0, iconSpr)
                 EID:addIcon("Player" .. tostring(zType), "Idle", 0, 16, 16, 0, 0, iconSpr)
                 return true
             end)
+            if okIcon then portraitMarkup = "{{ZekromPortrait}}" end
             mod:Log("EID: zekrom avatar icon registered=" .. tostring(okIcon))
         end
+        if not EID.addDescriptionModifier then return end
         local registered = 0
         for id, row in pairs(EID_Zekrom_Descriptions) do
+            -- The generic Player tag may resolve to a different co-op player.
+            local description = row.t:gsub("{{Player}}", portraitMarkup)
             local ok = safe(function()
                 EID:addDescriptionModifier("Zekrom_desc_" .. tostring(id),
                     function(desc)
@@ -6453,13 +6453,13 @@ if ModCallbacks.MC_POST_MODS_LOADED then
                         -- addDescriptionModifier expects the (possibly modified)
                         -- description object back; returning nil would wipe it.
                         if row.h == "rep" then
-                            desc.Description = row.t
+                            desc.Description = description
                         else
                             local base = desc.Description
                             if base == nil or base == "" then
-                                desc.Description = row.t
+                                desc.Description = description
                             else
-                                desc.Description = base .. "#" .. row.t
+                                desc.Description = base .. "#" .. description
                             end
                         end
                         return desc
