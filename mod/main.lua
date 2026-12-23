@@ -3,12 +3,13 @@
  Zekrom (捷克罗姆) — The Binding of Isaac: Repentance+
  Requires REPENTOGON.
 
- 0.10.10 registers Zekrom portraits for co-op selection and EID.
+ 0.10.11 registers the EID descriptions from EID_翻译表格.xlsx (collectibles,
+ trinkets and the character info).
 ================================================================================
 ]]
 
 local mod = RegisterMod("Zekrom", 1)
-mod.VERSION = "0.10.10"
+mod.VERSION = "0.10.11"
 
 -- ============================================================ constants
 local ZEKROM_NAME   = "Zekrom"
@@ -6326,12 +6327,11 @@ end
 
 -- ============================================================ EID compatibility
 -- The tables below are generated from EID_翻译表格.xlsx by tools/make_eid_lua.py.
--- Only the "reviewed" table is registered; entries above the reviewed id are
--- kept in the PENDING table so they are easy to promote later.
--- Generated from the EID worksheet by tools/make_eid_lua.py.
+-- Every worksheet row carrying a handling value and text is registered:
+-- collectibles, trinkets and the character info shown in the Item Reminder.
 -- Do not edit by hand; edit EID_翻译表格.xlsx and regenerate.
 
--- Reviewed by the user (id <= 299). These are applied.
+-- Collectible descriptions (ID column numbers).
 local EID_Zekrom_Descriptions = {
     [3] = { h = "rep", t = "{{Player}} 被黑龙爪击覆盖" },
     [5] = { h = "add", t = "{{Player}} 被黑龙爪击覆盖，但属性加成保留" },
@@ -6362,58 +6362,37 @@ local EID_Zekrom_Descriptions = {
     [261] = { h = "add", t = "{{Player}} ↑ {{Damage}} 爪击造成3x伤害" },
     [298] = { h = "add", t = "{{Player}} 黑龙在无敌期间可以释放爪击" },
     [299] = { h = "add", t = "{{Player}} 黑龙在无敌期间可以释放爪击" },
-}
-
--- Not reviewed yet (id > 299); left here so they are easy
--- to promote once confirmed. NOT registered.
-local EID_Zekrom_Descriptions_PENDING = {
-    [305] = { h = "add", t = "黑龙：爪击必定使目标中毒。" },
     [316] = { h = "rep", t = "{{Player}} 爪击改为蓄力释放，蓄满后连续挥击。" },
-    [319] = { h = "add", t = "黑龙：爪击有概率追加一次该隐之眼攻击。" },
-    [327] = { h = "add", t = "黑龙：持有底片/宝丽来时，结局宝箱不触发结局保护。" },
-    [328] = { h = "add", t = "黑龙：持有底片/宝丽来时，结局宝箱不触发结局保护。" },
-    [329] = { h = "rep", t = "{{Player}} 攻击方式改为原版悬浮泪弹，爪击不再生效。" },
+    [319] = { h = "add", t = "{{Player}} 黑龙：爪击有概率追加一次该隐之眼攻击。" },
     [330] = { h = "rep", t = "{{Player}} 取消所有蓄力，爪击改为按射速连续释放。" },
-    [373] = { h = "rep", t = "{{Player}} 连续命中会提升爪击伤害，落空则重置。" },
-    [374] = { h = "add", t = "黑龙：爪击有概率造成 3 倍伤害并降下光柱。" },
-    [376] = { h = "add", t = "黑龙：商店中的电池购买后正常补货。" },
-    [394] = { h = "rep", t = "{{Player}} 爪击自动朝准心位置攻击。" },
-    [395] = { h = "rep", t = "{{Player}} 持有期间电能不再提升 {{ShotSpeed}} 弹速。" },
-    [397] = { h = "rep", t = "{{Player}} 瞄准激光仅为视觉效果，爪击不受牵引影响。" },
-    [401] = { h = "rep", t = "{{Player}} 爪击有 25% 概率在目标身上生成黏着爆炸泪弹。" },
-    [418] = { h = "rep", t = "{{Player}} 每次爪击随机获得一种泪弹特效。#其中炸弹类特效改为爪击附带的爆炸。" },
-    [443] = { h = "add", t = "黑龙：爪击有概率造成 4 倍伤害。" },
-    [444] = { h = "add", t = "黑龙：每次爪击额外发射铅铅笔弹。" },
-    [450] = { h = "add", t = "黑龙：爪击追加发射硬币泪弹。" },
-    [459] = { h = "rep", t = "{{Player}} 爪击有 20% 概率在目标身上生成黏着鼻屎泪弹。" },
-    [461] = { h = "add", t = "黑龙：爪击有概率生成蓝蜘蛛。" },
-    [463] = { h = "add", t = "黑龙：爪击有概率使目标中毒。" },
-    [490] = { h = "add", t = "黑龙：拾取时立刻用现有电能为其充能。" },
-    [494] = { h = "rep", t = "{{Player}} 爪击命中时电弧会传导至附近敌人，最多 4 跳、每跳 0.5 倍 {{Damage}}。" },
-    [496] = { h = "add", t = "黑龙：爪击有概率即死非 Boss 目标，对 Boss 改为 3 倍伤害。" },
-    [503] = { h = "add", t = "黑龙：爪击有概率召唤黑洞。" },
-    [520] = { h = "add", t = "黑龙：击杀敌人时累积电能。" },
+    [331] = { h = "add", t = "{{Player}} 被黑龙爪击覆盖" },
+    [336] = { h = "rep", t = "↓ {{Range}} 射程-1.5#↓ {{Shotspeed}} 弹速-0.4" },
+    [395] = { h = "rep", t = "{{Player}} 持有期间电能不再提升 {{Shotspeed}} 弹速。" },
+    [397] = { h = "rep", t = "{{Player}} 爪击会受牵引影响" },
+    [490] = { h = "add", t = "{{Player}} 黑龙：拾取时立刻用现有电能为其充能。" },
+    [494] = { h = "add", t = "{{Player}} 黑龙：提升{{Collectible1000}}交错闪电的效果" },
+    [524] = { h = "rep", t = "{{Player}} 被黑龙爪击覆盖" },
     [531] = { h = "rep", t = "{{Player}} 爪击每 3 次额外喷出一颗泪弹；移除其 {{Tears}} 射速惩罚。" },
-    [533] = { h = "rep", t = "{{Player}} 爪击改为发射三圣颂光束。" },
-    [553] = { h = "rep", t = "{{Player}} 爪击有 25% 概率在目标身上生成黏着孢子泪弹。" },
-    [558] = { h = "add", t = "黑龙：爪击有概率追加一次眼瘤攻击。" },
-    [561] = { h = "rep", t = "{{Player}} 取消所有蓄力，爪击改为按射速连续释放。" },
     [570] = { h = "rep", t = "{{Player}} 每次爪击随机获得一种颜色效果。#共 9 种，其中蓝色与紫色对爪击无效果。" },
-    [579] = { h = "rep", t = "{{Player}} 攻击方式改为原版英灵剑，爪击不再生效。" },
-    [585] = { h = "add", t = "黑龙：拾取时立刻用现有电能为其充能。" },
-    [603] = { h = "add", t = "黑龙：提升电能上限。" },
+    [579] = { h = "rep", t = "{{Player}} ↑ {{Damage}} 攻击力+3，被黑龙爪击覆盖，满血时可以释放剑气" },
+    [585] = { h = "add", t = "{{Player}} 黑龙：拾取时立刻用现有电能为其充能。" },
+    [603] = { h = "add", t = "{{Player}} 黑龙：提升电能上限。" },
     [619] = { h = "rep", t = "{{Player}} 电能上限与获取翻倍；主主动的额外充能条同样翻倍。" },
-    [625] = { h = "rep", t = "{{Player}} 变身为放大的黑龙外观。" },
-    [647] = { h = "add", t = "黑龙：造成的伤害累积到一定值后转为电能。" },
-    [678] = { h = "rep", t = "{{Player}} 攻击方式改为原版剖腹产，爪击不再生效。" },
+    [647] = { h = "add", t = "{{Player}} 黑龙：造成的伤害累积到一定值后转为电能。电能上限增加" },
     [1000] = { h = "rep", t = "{{Player}} 向血量最高的敌人降下雷电，造成 {{Damage}} 8 倍伤害并施加虚弱。#每房间首次使用：改为对周围敌人释放电弧。" },
 }
 
-local function zekromEIDCount(t)
-    local n = 0
-    for _ in pairs(t) do n = n + 1 end
-    return n
-end
+-- Trinket descriptions (ID column 饰品<id>).
+local EID_Zekrom_Trinkets = {
+    [100] = { h = "add", t = "黑龙：电能越高，{{Damage}} 攻击力与 {{Tears}} 射速越高。" },
+    [180] = { h = "add", t = "黑龙：爪击可继承其额外攻击。" },
+}
+
+-- Character info shown in EID's Item Reminder (ID column 角色).
+local EID_Zekrom_CharacterInfo = {
+    name = "Zekrom",
+    t = "以爪击代替泪弹的黑龙。#电能提升{{Tears}} 攻速、{{Damage}} 攻击、{{Shotspeed}} 弹速与{{Luck}} 幸运；#↑ 主动充满后电量转为储能。",
+}
 
 if ModCallbacks.MC_POST_MODS_LOADED then
     mod:AddCallback(ModCallbacks.MC_POST_MODS_LOADED, function()
@@ -6433,43 +6412,65 @@ if ModCallbacks.MC_POST_MODS_LOADED then
             if okIcon then portraitMarkup = "{{ZekromPortrait}}" end
             mod:Log("EID: zekrom avatar icon registered=" .. tostring(okIcon))
         end
-        if not EID.addDescriptionModifier then return end
-        local registered = 0
-        for id, row in pairs(EID_Zekrom_Descriptions) do
+        local function eidText(row)
             -- The generic Player tag may resolve to a different co-op player.
-            local description = row.t:gsub("{{Player}}", portraitMarkup)
-            local ok = safe(function()
-                EID:addDescriptionModifier("Zekrom_desc_" .. tostring(id),
-                    function(desc)
-                        if not desc then return false end
-                        if desc.ObjType ~= EntityType.ENTITY_PICKUP
-                            or desc.ObjVariant ~= PickupVariant.PICKUP_COLLECTIBLE
-                            or desc.ObjSubType ~= id then
-                            return false
-                        end
-                        return EID:PlayersHaveCharacter(zType) == true
-                    end,
-                    function(desc)
-                        -- addDescriptionModifier expects the (possibly modified)
-                        -- description object back; returning nil would wipe it.
-                        if row.h == "rep" then
-                            desc.Description = description
-                        else
-                            local base = desc.Description
-                            if base == nil or base == "" then
-                                desc.Description = description
-                            else
-                                desc.Description = base .. "#" .. description
-                            end
-                        end
-                        return desc
-                    end)
+            return (row.t:gsub("{{Player}}", portraitMarkup))
+        end
+        if EID.addCharacterInfo and EID_Zekrom_CharacterInfo then
+            -- The Item Reminder already draws the character icon as the entry
+            -- bullet, so the character text carries no avatar marker.
+            local okChar = safe(function()
+                EID:addCharacterInfo(zType, eidText(EID_Zekrom_CharacterInfo),
+                    EID_Zekrom_CharacterInfo.name)
                 return true
             end)
-            if ok then registered = registered + 1 end
+            mod:Log("EID: character info registered=" .. tostring(okChar))
         end
+        if not EID.addDescriptionModifier then return end
+        local registered = 0
+        local total = 0
+        local function register(variant, rows)
+            for id, row in pairs(rows) do
+                total = total + 1
+                local description = eidText(row)
+                local ok = safe(function()
+                    -- Include the variant in the modifier name: collectibles and
+                    -- trinkets can share an id (e.g. 100 and 180).
+                    EID:addDescriptionModifier(
+                        "Zekrom_desc_" .. tostring(variant) .. "_" .. tostring(id),
+                        function(desc)
+                            if not desc then return false end
+                            if desc.ObjType ~= EntityType.ENTITY_PICKUP
+                                or desc.ObjVariant ~= variant
+                                or desc.ObjSubType ~= id then
+                                return false
+                            end
+                            return EID:PlayersHaveCharacter(zType) == true
+                        end,
+                        function(desc)
+                            -- addDescriptionModifier expects the (possibly modified)
+                            -- description object back; returning nil would wipe it.
+                            if row.h == "rep" then
+                                desc.Description = description
+                            else
+                                local base = desc.Description
+                                if base == nil or base == "" then
+                                    desc.Description = description
+                                else
+                                    desc.Description = base .. "#" .. description
+                                end
+                            end
+                            return desc
+                        end)
+                    return true
+                end)
+                if ok then registered = registered + 1 end
+            end
+        end
+        register(PickupVariant.PICKUP_COLLECTIBLE, EID_Zekrom_Descriptions)
+        register(PickupVariant.PICKUP_TRINKET, EID_Zekrom_Trinkets)
         mod:Log("EID: registered " .. tostring(registered) .. "/"
-            .. tostring(zekromEIDCount(EID_Zekrom_Descriptions)) .. " Zekrom descriptions")
+            .. tostring(total) .. " Zekrom descriptions")
     end)
 end
 -- ============================================================ EID end

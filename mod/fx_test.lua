@@ -361,3 +361,73 @@ for _,big in ipairs({false,true}) do
  verify('WalkRight',1,'WalkRight')
 end
 print('Entrance follows native frame 0..39 and releases on interruption')
+
+-- EID: the generated tables register collectibles, trinkets and the character
+-- info; the avatar marker is substituted and never leaks as {{Player}}.
+ZEKROM_NAME='Zekrom'
+EntityType.ENTITY_PICKUP=5
+PickupVariant={PICKUP_COLLECTIBLE=100,PICKUP_TRINKET=350}
+ModCallbacks={MC_POST_MODS_LOADED=1002}
+Isaac.GetPlayerTypeByName=function(name)if name=='Zekrom' then return 41 end return -1 end
+local eidCallbacks={}
+function mod:AddCallback(id,fn) eidCallbacks[#eidCallbacks+1]={id=id,fn=fn} end
+local eidIcons={}
+local eidModifiers={}
+local eidCharacter={}
+local eidPlayers={41}
+EID={}
+function EID:addIcon(shortcut) eidIcons[#eidIcons+1]=shortcut end
+function EID:addCharacterInfo(id,desc,name) eidCharacter[id]={name=name,desc=desc} end
+function EID:addDescriptionModifier(name,cond,cb) eidModifiers[#eidModifiers+1]={name=name,cond=cond,cb=cb} end
+function EID:PlayersHaveCharacter(id)
+ for _,p in ipairs(eidPlayers) do if p==id then return true end end
+ return false
+end
+function Sprite()
+ return {Load=function(self,path)self.path=path end,IsLoaded=function()return true end}
+end
+assert(load(part('local EID_Zekrom_Descriptions = {','-- ============================================================ registration')))()
+assert(#eidCallbacks==1 and eidCallbacks[1].id==ModCallbacks.MC_POST_MODS_LOADED)
+eidCallbacks[1].fn()
+assert(#eidIcons==2 and eidIcons[1]=='ZekromPortrait' and eidIcons[2]=='Player41',tostring(#eidIcons))
+assert(#eidModifiers==49,tostring(#eidModifiers))
+local byName={}
+for _,m in ipairs(eidModifiers) do
+ assert(byName[m.name]==nil,'duplicate '..m.name)
+ byName[m.name]=m
+end
+local function desc(variant,id,text)
+ return {ObjType=5,ObjVariant=variant,ObjSubType=id,Description=text}
+end
+local m3=byName['Zekrom_desc_100_3']
+assert(m3 and m3.cond(desc(100,3,'orig')))
+assert(m3.cb(desc(100,3,'orig')).Description=='{{ZekromPortrait}} 被黑龙爪击覆盖')
+assert(not m3.cond(desc(350,3,'orig')) and not m3.cond(desc(100,4,'orig')))
+local m5=byName['Zekrom_desc_100_5']
+assert(m5.cb(desc(100,5,'orig')).Description=='orig#{{ZekromPortrait}} 被黑龙爪击覆盖，但属性加成保留')
+local t100=byName['Zekrom_desc_350_100']
+assert(t100 and t100.cond(desc(350,100,'')))
+assert(t100.cb(desc(350,100,'old')).Description=='old#黑龙：电能越高，{{Damage}} 攻击力与 {{Tears}} 射速越高。')
+assert(not t100.cond(desc(100,100,'')))
+local t180=byName['Zekrom_desc_350_180']
+assert(t180.cb(desc(350,180,'')).Description=='黑龙：爪击可继承其额外攻击。')
+assert(byName['Zekrom_desc_100_494'].cb(desc(100,494,'')).Description:find('{{Collectible1000}}交错闪电',1,true))
+assert(byName['Zekrom_desc_100_1000'].cb(desc(100,1000,'')).Description:find('向血量最高的敌人',1,true))
+for _,m in ipairs(eidModifiers) do
+ local v,id=m.name:match('Zekrom_desc_(%d+)_(%d+)$')
+ v,id=tonumber(v),tonumber(id)
+ assert(v and id)
+ local out=m.cb(desc(v,id,'base'))
+ assert(not out.Description:find('{{Player}}',1,true),m.name..': '..out.Description)
+assert(not out.Description:find('{{ShotSpeed}}',1,true),m.name)
+end
+assert(eidCharacter[41] and eidCharacter[41].name=='Zekrom')
+local cd=eidCharacter[41].desc
+assert(cd:find('以爪击代替泪弹的黑龙。',1,true))
+assert(cd:find('{{Tears}} 攻速',1,true),cd)
+assert(not cd:find('{{ZekromPortrait}}',1,true),cd)
+assert(not cd:find('^%s*a',1),cd)
+eidPlayers={}
+for _,m in ipairs(eidModifiers) do assert(not m.cond(desc(100,3,'')),m.name) end
+eidPlayers={41}
+print('EID mock OK: 47 collectibles, 2 trinkets, character info, avatar markup')

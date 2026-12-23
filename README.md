@@ -63,10 +63,10 @@ Character select art, portraits, boss name plate and death screen.
 
 ### 模组集成 / Mod Integration
 
-可选的 [EID](https://github.com/wofsauge/External-Item-Descriptions) 支持：为所有被本 mod 改动的道具提供描述。
+可选的 [EID](https://github.com/wofsauge/External-Item-Descriptions) 支持：为所有被本 mod 改动的道具、饰品与角色信息提供描述。
 
 Optional [EID](https://github.com/wofsauge/External-Item-Descriptions) support:
-item descriptions for everything this mod changes.
+item, trinket and character descriptions for everything this mod changes.
 
 ---
 
