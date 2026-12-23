@@ -6398,7 +6398,7 @@ if ModCallbacks.MC_POST_MODS_LOADED then
     mod:AddCallback(ModCallbacks.MC_POST_MODS_LOADED, function()
         if not EID then return end
         local zType = safe(function() return Isaac.GetPlayerTypeByName(ZEKROM_NAME) end)
-        if not zType or zType == 0 then return end
+        if not zType or zType <= 0 then return end
         local portraitMarkup = ZEKROM_NAME
         if EID.addIcon then
             local okIcon = safe(function()
