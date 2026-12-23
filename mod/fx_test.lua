@@ -431,3 +431,114 @@ eidPlayers={}
 for _,m in ipairs(eidModifiers) do assert(not m.cond(desc(100,3,'')),m.name) end
 eidPlayers={41}
 print('EID mock OK: 47 collectibles, 2 trinkets, character info, avatar markup')
+
+-- Charge pickups: replay actual collision handling and post-purchase accounting.
+do
+    PICKUP_BATTERY = 90
+    PickupVariant.PICKUP_KEY = 30
+    KeySubType = { KEY_CHARGED = 4 }
+    EntityCollisionClass = { ENTCOLL_NONE = 0 }
+    local code = part("function mod:AddEnergyRaw", "-- Base max charge") ..
+        part("function mod:CanActiveAcceptCharge", "function mod:IsOneShotActive") ..
+        part("function mod:AddChargeGain", "function mod:GrantRoomClearCharge") ..
+        part("mod.batteryValues =", "function mod:ConvertChargeOverflow")
+    assert(load(code))()
+    local hero = {id=333, charge=0, keys=0, coins=9, cap=6}
+    function hero:ToPlayer() return self end
+    function hero:AddKeys(n) self.keys=self.keys+n end
+    function hero:GetNumCoins() return self.coins end
+    function hero:AddCoins(n) self.coins=self.coins+n end
+    function hero:SetActiveCharge(n) self.charge=n end
+    function mod:IsZekrom(who) return who==hero end
+    function mod:EndingGuardActive() return false end
+    function mod:GetMainActive(who) return who.cap>0 and 123 or 0 end
+    function mod:GetActiveTotal(who) return who.charge end
+    function mod:GetActiveTotalMax(who) return who.cap end
+    function mod:GetEnergyCap() return 48 end
+    function mod:GetEnergy(who) return self.energy[who.id] or 0 end
+    function mod:HasBirthright(who) return who.birthright end
+    function mod:GetChargeUnit() return 1 end
+    function mod:QueueBulbRefresh() end
+    local function pickup(variant, subtype, shop)
+        local drop={Variant=variant, SubType=subtype, Price=5, Wait=0, data={}, EntityCollisionClass=4}
+        function drop:GetData() return self.data end
+        function drop:GetSprite() return self end
+        function drop:IsPlaying() return self.playing end
+        function drop:IsFinished() return false end
+        function drop:IsShopItem() return shop==true end
+        function drop:PlayPickupSound() end
+        function drop:Play() self.playing=true end
+        return drop
+    end
+    for subtype,value in ipairs({6,2,24,6}) do
+        hero.charge=5
+        mod.energy[hero.id]=0
+        local drop=pickup(90,subtype)
+        assert(mod:OnPrePickupCollision(drop,hero))
+        assert(hero.charge==6 and mod:GetEnergy(hero)==value-1)
+        mod:OnPrePickupCollision(drop,hero)
+        assert(mod:GetEnergy(hero)==value-1)
+    end
+    mod.energy[hero.id]=48
+    local full=pickup(90,1)
+    assert(mod:OnPrePickupCollision(full,hero)==false and full.EntityCollisionClass==4 and not full.playing)
+    assert(mod:OnPrePickupCollision(pickup(90,1,true),hero)==true and hero.coins==9)
+    assert(mod:OnPrePickupCollision(pickup(30,4),hero) and hero.keys==1 and mod:GetEnergy(hero)==48)
+    mod.energy[hero.id]=0
+    hero.cap,hero.charge=0,0
+    assert(mod:OnPrePickupCollision(pickup(30,4),hero) and hero.keys==2 and mod:GetEnergy(hero)==6)
+    local custom=pickup(90,95)
+    custom.data.ChargeValue=9
+    assert(mod:OnPrePickupCollision(custom,hero) and mod:GetEnergy(hero)==15)
+    mod:RegisterBatteryValue(1337,12,7)
+    assert(mod:OnPrePickupCollision(pickup(1337,12),hero) and mod:GetEnergy(hero)==22)
+    assert(mod:OnPrePickupCollision(pickup(90,96),hero)==nil)
+    hero.cap,hero.charge=6,4
+    local shop=pickup(90,3,true)
+    assert(mod:OnPrePickupCollision(shop,hero)==nil)
+    hero.charge=6
+    mod:OnChargePurchase(shop,hero)
+    mod:OnChargePurchase(shop,hero)
+    assert(mod:GetEnergy(hero)==44)
+    print("Charge pickups OK: keys, four batteries, overflow, push, custom values and shop")
+end
+
+-- The nightmare portrait must stay centered after a change of resolution.
+do
+    local hooks = {}
+    ModCallbacks.MC_POST_NIGHTMARE_SCENE_SHOW = 1103
+    ModCallbacks.MC_POST_NIGHTMARE_SCENE_RENDER = 1102
+    function mod:AddCallback(id, fn) hooks[id]=fn end
+    local actor = {}
+    function mod:IsZekrom(who) return who == actor end
+    Isaac.GetPlayer = function() return actor end
+    local width = 640
+    Isaac.GetScreenWidth = function() return width end
+    Isaac.GetScreenHeight = function() return 360 end
+    local sleeper = {Offset=Vector(-33,5)}
+    function sleeper:Load(path) self.path=path end
+    function sleeper:IsLoaded() return true end
+    function sleeper:Play(name) self.name=name end
+    function sleeper:GetAnimation() return self.name end
+    function sleeper:GetLayer(id) if id==0 then return self end end
+    function sleeper:SetVisible(value) self.visible=value end
+    function sleeper:Render(pos)
+        assert(self.visible)
+        self.output=pos+self.Offset
+    end
+    NightmareScene={GetPlayerExtraPortraitSprite=function() return sleeper end}
+    assert(load(part("if ModCallbacks.MC_POST_NIGHTMARE_SCENE_SHOW then",
+        "if ModCallbacks.MC_POST_GAME_END then")))()
+    hooks[1103](mod,false)
+    assert(sleeper.visible==false)
+    for _,screenWidth in ipairs({480,640,853,960}) do
+        width=screenWidth
+        sleeper.Offset=Vector(screenWidth-600,5)
+        hooks[1102](mod)
+        assert(sleeper.output.X==width/2 and sleeper.output.Y==185)
+        assert(sleeper.visible==false and sleeper.Offset.X==screenWidth-600)
+    end
+    hooks[1103](mod,true)
+    assert(not mod.nightmareSleeper)
+    print("Nightmare centering OK")
+end

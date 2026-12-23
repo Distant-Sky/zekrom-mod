@@ -3,13 +3,12 @@
  Zekrom (捷克罗姆) — The Binding of Isaac: Repentance+
  Requires REPENTOGON.
 
- 0.10.11 registers the EID descriptions from EID_翻译表格.xlsx (collectibles,
- trinkets and the character info).
+ 0.10.14 revises the co-op and EID portraits.
 ================================================================================
 ]]
 
 local mod = RegisterMod("Zekrom", 1)
-mod.VERSION = "0.10.11"
+mod.VERSION = "0.10.14"
 
 -- ============================================================ constants
 local ZEKROM_NAME   = "Zekrom"
@@ -756,7 +755,7 @@ end
 
 -- Room-clear / 4.5 Volt charge gain. Fills the main active's normal then
 -- battery bar; any overflow becomes energy. Never touches the pocket slot.
-function mod:AddChargeGain(player, amount, source)
+function mod:AddChargeGain(player, amount, source, alreadyApplied)
     if not player or not amount or amount <= 0 then return end
     local gainKey = cid(player)
     local gainFrame = (Game() and Game():GetFrameCount()) or 0
@@ -767,6 +766,12 @@ function mod:AddChargeGain(player, amount, source)
     if source == "volt" then self.lastChargeGainFrame[gainKey] = gainFrame end
 
     if self:HasBirthright(player) then amount = amount * 2 end
+    local unit = self:GetChargeUnit(player, 0)
+    if alreadyApplied and alreadyApplied > 0 then
+        amount = amount - math.ceil(alreadyApplied / unit)
+        self:QueueBulbRefresh(player)
+        if amount <= 0 then return end
+    end
     local requested = amount
     local item = self:GetMainActive(player)
     local maxTotal = self:GetActiveTotalMax(player, 0)
@@ -774,14 +779,14 @@ function mod:AddChargeGain(player, amount, source)
         self:AddEnergyRaw(player, requested)
         return
     end
-    local unit = self:GetChargeUnit(player, 0)
     local beforeTotal = self:GetActiveTotal(player, 0)
     local target = math.min(maxTotal, beforeTotal + requested * unit)
     if target > beforeTotal then
         safe(function() player:SetActiveCharge(target, 0) end)
     end
     local rawApplied = math.max(0, self:GetActiveTotal(player, 0) - beforeTotal)
-    local applied = math.min(requested, math.floor(rawApplied / unit + 0.5))
+    local applied = math.min(requested, math.ceil(rawApplied / unit))
+    if source == "volt" then applied = math.min(requested, math.floor(rawApplied / unit + 0.5)) end
     local overflow = requested - applied
     if overflow > 0 then
         self:AddEnergyRaw(player, overflow)
@@ -3288,20 +3293,68 @@ function mod:OnUseItem(itemId, _, player)
 end
 
 -- ============================================================ pickups / charge
+-- Other mods can register a custom variant/subtype or supply a per-pickup value.
+mod.batteryValues = { [PICKUP_BATTERY] = { [1]=6, [2]=2, [3]=24, [4]=6 } }
+
+function mod:RegisterBatteryValue(variant, subtype, points)
+    assert(type(points) == "number" and points > 0 and points % 1 == 0)
+    self.batteryValues[variant] = self.batteryValues[variant] or {}
+    self.batteryValues[variant][subtype] = points
+end
+
+function mod:BatteryValue(pickup)
+    local values = self.batteryValues[pickup.Variant]
+    local registered = values and values[pickup.SubType]
+    if registered then return registered end
+    local data = pickup:GetData()
+    local value = data.ZekromBatteryValue or data.BatteryChargeValue
+    if pickup.Variant == PICKUP_BATTERY then
+        value = value or data.ChargeValue or data.ChargeAmount or data.BatteryCharge
+    end
+    if not value and XMLData and (pickup.Variant == PICKUP_BATTERY or pickup.Variant >= 1000) then
+        local cfg = safe(XMLData.GetEntityByTypeVarSub, EntityType.ENTITY_PICKUP,
+            pickup.Variant, pickup.SubType, true)
+        if cfg then
+            value = cfg.zekrombatteryvalue or cfg.batterychargevalue
+            if pickup.Variant == PICKUP_BATTERY then
+                value = value or cfg.chargevalue or cfg.chargeamount or cfg.charge
+            end
+        end
+    end
+    value = tonumber(value)
+    if value and value > 0 and value % 1 == 0 then return value end
+end
+
+-- Reconcile purchases after the engine has charged the active and handled Restock.
+function mod:OnChargePurchase(pickup, player)
+    local data = pickup:GetData()
+    local pending = data.zkPurchase
+    if not pending or pending.owner ~= GetPtrHash(player)
+        or pending.frame ~= Game():GetFrameCount() then return end
+    data.zkPurchase = nil
+    local gained = math.max(0, self:GetActiveTotal(player, 0) - pending.before)
+    self:AddChargeGain(player, pending.value, "purchase", gained)
+end
+
 function mod:CollectChargePickup(pickup, player, value, chargedKey)
+    local data = pickup:GetData()
     local sprite = pickup:GetSprite()
-    if sprite:IsPlaying("Collect") or sprite:IsFinished("Collect") then return true end
+    if data.zkCollected or sprite:IsPlaying("Collect") or sprite:IsFinished("Collect") then return true end
     if pickup.Wait > 0 then return true end
     if pickup:IsShopItem() then
-        -- Let affordable purchases that the engine accepts trigger Restock.
-        if chargedKey or self:CanActiveAcceptCharge(player) then return nil end
+        if chargedKey or self:CanActiveAcceptCharge(player) then
+            data.zkPurchase = { owner = GetPtrHash(player), frame = Game():GetFrameCount(),
+                before = self:GetActiveTotal(player, 0), value = value }
+            return nil
+        end
         local price = pickup.Price
-        if price <= 0 then return nil end
-        if player:GetNumCoins() < price then return true end
-        player:AddCoins(-price)
+        if price > 0 then
+            if player:GetNumCoins() < price then return true end
+            player:AddCoins(-price)
+        elseif price ~= 0 and price ~= -1000 then
+            return nil
+        end
     end
-    local data = pickup:GetData()
-    if data.zkCollected then return true end
     data.zkCollected = Game():GetFrameCount()
     pickup.EntityCollisionClass = EntityCollisionClass.ENTCOLL_NONE
     pickup.Velocity = Vector.Zero
@@ -3354,11 +3407,15 @@ function mod:OnPrePickupCollision(pickup, collider)
     end
     local chargedKey = pickup.Variant == PickupVariant.PICKUP_KEY
         and pickup.SubType == (KeySubType.KEY_CHARGED or 4)
-    if not chargedKey and pickup.Variant ~= PICKUP_BATTERY then return nil end
-    if not self:CanActiveAcceptCharge(player) and self:GetEnergy(player) >= self:GetEnergyCap(player) then
-        return true
+    local value = chargedKey and 6 or self:BatteryValue(pickup)
+    if not chargedKey and (value or pickup.Variant == PICKUP_BATTERY)
+        and not self:CanActiveAcceptCharge(player) and self:GetEnergy(player) >= self:GetEnergyCap(player) then
+        if pickup:IsShopItem() then return true end
+        -- Preserve native push physics, but skip collection.
+        return false
     end
-    local value = not chargedKey and ({ [2] = 2, [3] = 12 })[pickup.SubType] or 6
+    -- Unknown pickups retain their own mod's collection logic.
+    if not value then return nil end
     return self:CollectChargePickup(pickup, player, value, chargedKey)
 end
 
@@ -6488,12 +6545,21 @@ if ModCallbacks.MC_POST_NIGHTMARE_SCENE_SHOW then
         elseif argDogma ~= nil then
             isDogma = argDogma
         end
+        mod.nightmareSleeper = nil
         if not isDogma and mod:IsZekrom(Isaac.GetPlayer(0)) then
             safe(function()
                 local sleeper = NightmareScene.GetPlayerExtraPortraitSprite()
                 if sleeper then
                     sleeper:Load("gfx/ui/stage/zekrom_sleep.anm2", true)
                     sleeper:Play("Sleep", true)
+                    if ModCallbacks.MC_POST_NIGHTMARE_SCENE_RENDER and sleeper:IsLoaded() then
+                        -- Hide only the extra portrait layer, keeping the scene's animation clock.
+                        local layer = sleeper:GetLayer(0)
+                        if layer then
+                            layer:SetVisible(false)
+                            mod.nightmareSleeper = true
+                        end
+                    end
                 end
             end)
         end
@@ -6513,6 +6579,23 @@ if ModCallbacks.MC_POST_NIGHTMARE_SCENE_SHOW then
         elseif isDogma then
             mod:Log("dream show is dogma without a Beast death: guard off")
         end
+    end)
+end
+if ModCallbacks.MC_POST_NIGHTMARE_SCENE_RENDER then
+    mod:AddCallback(ModCallbacks.MC_POST_NIGHTMARE_SCENE_RENDER, function()
+        if not mod.nightmareSleeper then return end
+        local sleeper = NightmareScene.GetPlayerExtraPortraitSprite()
+        if not sleeper or sleeper:GetAnimation() ~= "Sleep" then return end
+        local layer = sleeper:GetLayer(0)
+        if not layer then return end
+        local offset = sleeper.Offset
+        local center = Vector(Isaac.GetScreenWidth() * .5, Isaac.GetScreenHeight() * .5)
+        sleeper.Offset = Vector(0, offset.Y)
+        layer:SetVisible(true)
+        local ok = pcall(sleeper.Render, sleeper, center, Vector.Zero, Vector.Zero)
+        sleeper.Offset = offset
+        layer:SetVisible(not ok)
+        if not ok then mod.nightmareSleeper = nil end
     end)
 end
 if ModCallbacks.MC_POST_GAME_END then
@@ -6620,6 +6703,9 @@ if ModCallbacks.MC_USE_CARD then
     mod:AddCallback(ModCallbacks.MC_USE_CARD, function(_, card, player) mod:OnUseCard(card, player) end)
 end
 mod:AddCallback(ModCallbacks.MC_POST_USE_ITEM, function(_, itemId, rng, player, flags, slot, data, discharge, remove) mod:OnPostUseItem(itemId, rng, player, flags, slot, data, discharge, remove) end)
+if ModCallbacks.MC_POST_PICKUP_SHOP_PURCHASE then
+    mod:AddCallback(ModCallbacks.MC_POST_PICKUP_SHOP_PURCHASE, mod.OnChargePurchase)
+end
 mod:AddCallback(ModCallbacks.MC_PRE_PICKUP_COLLISION, function(_, pickup, collider, low) return mod:OnPrePickupCollision(pickup, collider, low) end)
 mod:AddCallback(ModCallbacks.MC_POST_ENTITY_KILL, function(_, ent) mod:OnEntityKill(ent) end)
 mod:AddCallback(ModCallbacks.MC_ENTITY_TAKE_DMG, function(_, ent, amount, flags, source, countdown) return mod:OnEntityTakeDmg(ent, amount, flags, source, countdown) end)
@@ -6641,7 +6727,6 @@ if ModCallbacks.MC_PRE_PLAYER_ADD_COSTUME then
         function(_, itemConfig, player, stateOnly) return mod:OnPreAddCostume(itemConfig, player, stateOnly) end)
 end
 mod:AddCallback(ModCallbacks.MC_POST_PICKUP_UPDATE, function(_, pickup)
-    if pickup.Variant ~= PICKUP_BATTERY and pickup.Variant ~= PickupVariant.PICKUP_KEY then return end
     local collected = pickup:GetData().zkCollected
     if collected and (pickup:GetSprite():IsFinished("Collect") or Game():GetFrameCount() - collected > 30) then
         pickup:Remove()

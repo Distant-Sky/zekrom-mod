@@ -1,6 +1,22 @@
-# Zekrom 0.10.11
+# Zekrom 0.10.14
 
 适用于 Repentance+ 和 REPENTOGON，基线为 0.9.37。解压到 mods/zekrom，确认 main.lua 与 metadata.xml 位于该目录的第一层。请保留旧版备份，避免同时启用两个版本。
+
+## 0.10.14
+
+- 重绘联机选角和 EID 的捷克罗姆头像，分别适配 24×24 和 16×16 像素。
+
+## 0.10.13
+
+- 普通噩梦转场中，睡姿头像按当前画面宽度水平居中，恢复 0.10.11 的纵向帧参数。
+
+## 0.10.12
+
+- 重画 24×24 联机头像和 16×16 EID 头像，均使用原尺寸像素和中心锚点。
+- 充能钥匙可在满电时拾取。迷你、小、大、金电池与充能钥匙基础值依次为 2、6、24、6、6，先充主动物品，余量进入电能，沿用长子权倍率和容量。商店原生购买后扣除已充入的部分再结算。
+- 满电时地面电池保留物理推挤。未声明点数的自定义电池交由来源模组结算。
+- 自定义掉落物可在初始化时设置 pickup:GetData().ZekromBatteryValue 为正整数，或在模组加载后调用 ZEKROM_MOD:RegisterBatteryValue(variant, subtype, points)。5.90 的自定义子类型也读取 ChargeValue、ChargeAmount、BatteryCharge，支持 entities2.xml 中的 chargevalue、chargeamount、charge 等数值。注册后由黑龙处理拾取与充能。
+- 下层噩梦呼吸锚点对齐睡姿图片底边，六帧共用落点。
 
 ## 0.10.11 EID 描述
 
