@@ -120,20 +120,19 @@ for i=0,7 do
    Isaac.WorldToScreen=function(v) return v*.65+cam end
    draws={}
    for _,mode in ipairs({5,4,2,3}) do render(mode) end
-   local reflection,body=draws[1],draws[3]
-   assert(#draws==3 and draws[2].body and reflection.sprite~=body.sprite)
-   assert(near(body.pos.X,origin.X*.65+cam.X) and near(body.pos.Y,origin.Y*.65+cam.Y))
-   assert(near(reflection.pos.X,body.pos.X) and near(reflection.pos.Y,body.pos.Y))
-   assert(near(body.scale.X*96,(reach+25)*.65) and body.scale.Y>0)
-   assert(near((body.r-angle-90+180)%360-180,0))
-    -- The reflection draws the pre-flipped sheet (pivots mirrored with it):
-   -- negated rotation, positive uniform scale. No negative Y scale, so the
-   -- result no longer depends on the engine's rotation/scale order.
-   assert(reflection.sprite.sheet=="gfx/effects/zekrom_flux_water.anm2")
-   assert(body.sprite.sheet=="gfx/effects/zekrom_flux.anm2")
-   assert(near(reflection.scale.X,body.scale.X) and near(reflection.scale.Y,body.scale.Y))
-   assert(reflection.scale.Y>0 and near((reflection.r+angle+90+180)%360-180,0))
-   assert(near(reflection.alpha,body.alpha*.35))
+   local bodyFlag,claw,tint=draws[1],draws[2],draws[3]
+   assert(#draws==3 and bodyFlag.body and claw.name and tint.sprite==claw.sprite)
+   assert(near(claw.pos.X,origin.X*.65+cam.X) and near(claw.pos.Y,origin.Y*.65+cam.Y))
+   assert(near(tint.pos.X,claw.pos.X) and near(tint.pos.Y,claw.pos.Y))
+   assert(near(claw.scale.X*96,(reach+25)*.65) and claw.scale.Y>0)
+   assert(near((claw.r-angle-90+180)%360-180,0))
+   -- The water copy is the same claw sprite drawn again in the same place with
+   -- the same rotation, scale and frame; only the watery tint differs.
+   assert(claw.sprite.sheet=="gfx/effects/zekrom_flux.anm2")
+   assert(near(tint.scale.X,claw.scale.X) and near(tint.scale.Y,claw.scale.Y))
+   assert(tint.scale.Y>0 and near((tint.r-angle-90+180)%360-180,0))
+   assert(tint.frame==claw.frame and tint.name==claw.name)
+   assert(near(tint.alpha,claw.alpha*.35))
    for _,mode in ipairs({0,1}) do
     draws={}
     render(mode)
@@ -153,7 +152,7 @@ for tick=0,54 do
  draws={}
  render(3)
  assert(#draws==(tick<7 and 5 or tick<54 and 3 or 1))
- if tick<54 then assert(draws[1].name=="Suspend" and draws[1].frame==tick) end
+ if tick<54 then assert(draws[1].body and draws[2].name=="Suspend" and draws[2].frame==tick) end
 end
 assert(#p.data.zkSwings==0)
 p.anti=false
@@ -501,6 +500,91 @@ do
     mod:OnChargePurchase(shop,hero)
     assert(mod:GetEnergy(hero)==44)
     print("Charge pickups OK: keys, four batteries, overflow, push, custom values and shop")
+end
+
+-- Mom's Knife + Tech X: the mod steps aside and lets the game's own knife
+-- throw (with its Tech X laser ring and charge bar) run. Knife alone still
+-- uses the mod's DoT claw with the knife weapon hidden.
+do
+    ID_SPIRIT_SWORD, ID_TRISAGION, ID_MONSTROS_LUNG = 579, 533, 229
+    WeaponType = { WEAPON_TEARS=1, WEAPON_LASER=3, WEAPON_KNIFE=4,
+        WEAPON_MONSTROS_LUNGS=7, WEAPON_SPIRIT_SWORD=13 }
+    function mod:EndingGuardActive() return false end
+    function mod:IsZekrom() return true end
+    local function player(id, items)
+        local p = { id = id, items = items, data = {}, charges = {},
+            enabled = { [WeaponType.WEAPON_KNIFE]=true, [WeaponType.WEAPON_TEARS]=true,
+                        [WeaponType.WEAPON_LASER]=true } }
+        function p:GetData() return self.data end
+        function p:Exists() return true end
+        function p:IsDead() return false end
+        function p:GetCollectibleNum(want)
+            local n = 0
+            for _, v in ipairs(self.items) do if v == want then n = n + 1 end end
+            return n
+        end
+        function p:HasCollectible(want)
+            for _, v in ipairs(self.items) do if v == want then return true end end
+            return false
+        end
+        function p:EnableWeaponType(wt, on) self.enabled[wt] = on == true end
+        function p:GetWeapon(slot)
+            return { GetWeaponType = function() return WeaponType.WEAPON_KNIFE end,
+                     GetCharge = function() return self.charges[slot] or 0 end,
+                     SetCharge = function(_, v) self.charges[slot] = v end,
+                     GetMainEntity = function() return nil end }
+        end
+        return p
+    end
+    assert(load(part("local overrideItems = { 678, 52, 168, 118, 329 }", "function mod:HasMilkFire")
+        .. part("function mod:HideMomKnifeWeapon", "function mod:OnKnifeInitOrUpdate")))()
+    mod.trisagionMode, mod.spiritSwordMode, mod.momKnifeMode = {}, {}, {}
+    mod.tearsDisabled, mod.techLaserDisabled, mod.lungDisabled = {}, {}, {}
+    mod.momKnifeCount = {}
+
+    local knife = player(91, {114})
+    mod:UpdateMomKnifeState(knife)
+    assert(mod.momKnifeMode[91] == true and knife.enabled[WeaponType.WEAPON_KNIFE] == false
+        and knife.enabled[WeaponType.WEAPON_TEARS] == false)
+    assert(mod:HasClawOverride(knife) == false, "knife alone must keep the DoT claw")
+
+    local both = player(92, {114, 395})
+    mod:UpdateMomKnifeState(both)
+    assert(mod.momKnifeMode[92] == nil, "knife + Tech X must leave mom-knife mode")
+    assert(mod:HasClawOverride(both) == true, "knife + Tech X must yield to the native throw")
+    mod.tearsDisabled[92] = true
+    mod:OnPrePlayerUpdate(both)
+    assert(both.enabled[WeaponType.WEAPON_KNIFE] == true, "the knife weapon must stay enabled")
+    assert(both.enabled[WeaponType.WEAPON_TEARS] == true, "tears must stay enabled for the native charge")
+    assert(both.charges[1] == nil, "the charge must not be zeroed with Tech X")
+
+    -- Knife + Tech X picked up mid-run (was in mom-knife mode): state recovers.
+    local gained = player(93, {114})
+    mod:UpdateMomKnifeState(gained)
+    assert(mod.momKnifeMode[93] == true and gained.enabled[WeaponType.WEAPON_KNIFE] == false)
+    gained.items = {114, 395}
+    mod:UpdateMomKnifeState(gained)
+    assert(mod.momKnifeMode[93] == nil and gained.enabled[WeaponType.WEAPON_KNIFE] == true
+        and gained.enabled[WeaponType.WEAPON_TEARS] == true)
+    mod:OnPrePlayerUpdate(gained)
+    assert(gained.enabled[WeaponType.WEAPON_KNIFE] == true)
+
+    -- Losing Tech X returns to the mod's knife claw.
+    gained.items = {114}
+    mod:UpdateMomKnifeState(gained)
+    assert(mod.momKnifeMode[93] == true and gained.enabled[WeaponType.WEAPON_KNIFE] == false)
+    -- Picking Tech X up is also noticed by the pre-update hook directly.
+    gained.items = {114, 395}
+    mod:OnPrePlayerUpdate(gained)
+    assert(mod.momKnifeMode[93] == nil and gained.enabled[WeaponType.WEAPON_KNIFE] == true
+        and gained.enabled[WeaponType.WEAPON_TEARS] == true)
+
+    -- Spirit Sword still wins the override: the claw stays and the knife is hidden.
+    local sword = player(94, {114, 395, 579})
+    mod:OnPrePlayerUpdate(sword)
+    assert(mod.spiritSwordMode[94] == true and sword.enabled[WeaponType.WEAPON_KNIFE] == false)
+    mod.spiritSwordMode[94] = nil
+    print("Mom's Knife + Tech X mock OK: native throw yields claw, knife alone keeps DoT claw")
 end
 
 -- The nightmare portrait must stay centered after a change of resolution.

@@ -3,12 +3,12 @@
  Zekrom (捷克罗姆) — The Binding of Isaac: Repentance+
  Requires REPENTOGON.
 
- 0.10.14 revises the co-op and EID portraits.
+ 0.10.15 lets the native Mom's Knife + Tech X throw and ring run.
 ================================================================================
 ]]
 
 local mod = RegisterMod("Zekrom", 1)
-mod.VERSION = "0.10.14"
+mod.VERSION = "0.10.15"
 
 -- ============================================================ constants
 local ZEKROM_NAME   = "Zekrom"
@@ -437,6 +437,15 @@ function mod:HasC531FireRateRemoval(player)
 end
 
 local overrideItems = { 678, 52, 168, 118, 329 }
+-- Mom's Knife + Tech X is a vanilla synergy: the thrown knife carries the
+-- Tech X laser ring (scaled by charge). When both are held the mod steps out
+-- of the way and lets the game run the throw and the ring natively.
+local ID_TECH_X = 395
+function mod:HasKnifeTechX(player)
+    if not player then return false end
+    return safe(function() return player:HasCollectible(114) end) == true
+        and safe(function() return player:HasCollectible(ID_TECH_X) end) == true
+end
 function mod:HasClawOverride(player, hasSword)
     if not player then return false end
     -- Spirit Sword overrides Dr. Fetus: holding both suppresses the Fetus
@@ -445,6 +454,7 @@ function mod:HasClawOverride(player, hasSword)
     if hasSword == nil then
         hasSword = safe(function() return player:HasCollectible(ID_SPIRIT_SWORD) end) == true
     end
+    if not hasSword and self:HasKnifeTechX(player) then return true end
     for _, id in ipairs(overrideItems) do
         if id == 52 and hasSword then
             -- covered by Spirit Sword, skip
@@ -2556,14 +2566,15 @@ function mod:OnPrePlayerUpdate(player)
     if not self.trisagionMode then self.trisagionMode = {} end
     local key = cid(player)
     local n = safe(function() return player:GetCollectibleNum(114) end) or 0
-    if self.momKnifeMode[key] and n <= 0 then
+    local hasSword = safe(function() return player:HasCollectible(ID_SPIRIT_SWORD) end) == true
+    local knifeTechX = (not hasSword) and self:HasKnifeTechX(player)
+    if self.momKnifeMode[key] and (n <= 0 or knifeTechX) then
         self.momKnifeMode[key], self.momKnifeCount[key] = nil, nil
         safe(function() player:EnableWeaponType(WeaponType.WEAPON_KNIFE, true) end)
         if not self.spiritSwordMode[key] and not self.trisagionMode[key] then
             safe(function() player:EnableWeaponType(WeaponType.WEAPON_TEARS, true) end)
         end
     end
-    local hasSword = safe(function() return player:HasCollectible(ID_SPIRIT_SWORD) end) == true
     local hasTrisagion = safe(function() return player:HasCollectible(ID_TRISAGION) end) == true
     local clawActive = not self:HasClawOverride(player, hasSword)
     if hasSword then
@@ -2626,6 +2637,10 @@ function mod:OnPrePlayerUpdate(player)
     end
 
     if n <= 0 then return end
+    -- With Tech X the game's own Mom's Knife throw (and its Tech X laser ring)
+    -- stays enabled: the knife, charge bar and ring are the real thing and
+    -- the claw stays out of the way (see HasClawOverride).
+    if knifeTechX then return end
     -- Inject before the vanilla weapon update so the held knife never renders.
     safe(function() player:EnableWeaponType(WeaponType.WEAPON_KNIFE, false) end)
     safe(function() player:EnableWeaponType(WeaponType.WEAPON_TEARS, false) end)
@@ -2635,11 +2650,14 @@ end
 function mod:UpdateMomKnifeState(player)
     local key = cid(player)
     local n = safe(function() return player:GetCollectibleNum(114) end) or 0
-    if n > 0 then
+    local hasSword = safe(function() return player:HasCollectible(ID_SPIRIT_SWORD) end) == true
+    local knifeTechX = (not hasSword) and self:HasKnifeTechX(player)
+    if n > 0 and not knifeTechX then
         self.momKnifeCount[key] = n
         self.momKnifeMode[key] = true
     elseif self.momKnifeMode[key] then
-        self.momKnifeMode[key] = nil
+        self.momKnifeMode[key], self.momKnifeCount[key] = nil, nil
+        safe(function() player:EnableWeaponType(WeaponType.WEAPON_KNIFE, true) end)
         if not self.spiritSwordMode[key] and not self.trisagionMode[key] then
             safe(function() player:EnableWeaponType(WeaponType.WEAPON_TEARS, true) end)
         end
@@ -2835,17 +2853,18 @@ end
 function mod:DrawClaws(player, reflection)
     local claws = player:GetData().zkSwings
     if not claws or #claws == 0 then return end
-    local key = reflection and "clawReflection" or "clawBody"
-    local sheet = reflection and "gfx/effects/zekrom_flux_water.anm2"
-        or "gfx/effects/zekrom_flux.anm2"
-    if not self:EnsureDrawSprite(key, sheet) then return end
-    local sprite = self.drawSprites[key]
+    -- The body and the water copy share one sprite. The copy keeps the body's
+    -- exact position, rotation and scale and only swaps in the watery tint, so
+    -- it reads as the claw with a reflection filter rather than as a mirrored
+    -- claw on the opposite side of the character.
+    if not self:EnsureDrawSprite("clawBody", "gfx/effects/zekrom_flux.anm2") then return end
+    local sprite = self.drawSprites.clawBody
     local now = Game():GetFrameCount()
     for i = #claws, 1, -1 do
         local claw = claws[i]
         local age = now - claw.startFrame
         if age < 0 or age >= claw.duration then
-            table.remove(claws, i)
+            if not reflection then table.remove(claws, i) end
         else
             -- Project both endpoints with the same camera. The sheet points up
             -- from the feet, with the outer edge 96 pixels from its pivot.
@@ -2854,15 +2873,7 @@ function mod:DrawClaws(player, reflection)
             local size = axis:Length() / 96
             local base = axis:GetAngleDegrees() + 90
             sprite:SetFrame(claw.animation, age)
-            -- The reflection draws zekrom_flux_water.anm2, the vertically
-            -- flipped copy of the claw sheet with every pivot mirrored. The
-            -- mirror is therefore carried by the artwork, leaving only a
-            -- negated rotation and a positive uniform scale on the sprite.
-            -- Those commute, so the result is the exact vertical mirror of the
-            -- body image whichever order the engine applies rotation and
-            -- scale; the old negative-Y-scale trick depended on that order
-            -- and came out wrong for horizontal swings in game.
-            sprite.Rotation = reflection and -base or base
+            sprite.Rotation = base
             sprite.Scale = Vector(size, size)
             sprite.Color = reflection and claw.reflection or claw.color
             sprite:Render(start, Vector.Zero, Vector.Zero)
@@ -5474,9 +5485,11 @@ function mod:OnPlayerRender(player, offset)
     -- Only the above-water pass uses the same screen space as WorldToScreen.
     local rm = safe(function() return rr:GetRenderMode() end) or 0
     if rm == 2 or rm == 4 or rm == 5 then return end
-    if rm == 3 then self:DrawClaws(player, true) end
     self:DrawBody(player, rm == 3)
     self:DrawClaws(player, false)
+    -- In a flooded room the claw gets a second, watery-tinted copy of itself
+    -- (the reflection filter) drawn right on top; same shape, same place.
+    if rm == 3 then self:DrawClaws(player, true) end
     self:RenderShield(player)
 
     -- Mirror world: never flip the character sprite, no extra reflection copy.
