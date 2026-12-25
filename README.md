@@ -1,5 +1,7 @@
 # Zekrom
 
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+
 ## 这是什么 / What is this
 
 这是来自《宝可梦》系列的黑龙捷克罗姆，现已加入地下室豪华套餐！初始自带：3黑心的红心体质，亮灯泡，还有飞行功能以及专属主动交错闪电！初始攻击方式为近战的爪击，拥有强大的群攻能力，且具备更加强大的道具兼容能力！
@@ -133,10 +135,24 @@ them.*
 
 ## 许可 / License
 
-本仓库的源代码与原创美术以 **MIT** 发布。
+自 0.10.19 起，本仓库的源代码与原创美术以 **MIT + No Capture License（MITNC-1.1）** 发布。
+除「被排除方（Excluded Party）」外，任何人都可以免费使用、复制、修改、合并、发布、分发、再许可和销售本作品。
+被排除方指：训练公开数据上的通用 AI 模型、同时对公众限制科学研究、或把前沿模型设为 VIP 门槛的 AI 实验室及其关联方、员工和自动化系统。
+（注意：MITNC 的 NC 是 **No Capture**，不是非商业限制；普通商用不受限。）完整条款见 [LICENSE](LICENSE)。
 
-The source code and original artwork in this repository are released under
-**MIT**.
+The source code and original artwork in this repository are released under the
+**MIT + No Capture License (MITNC-1.1)** from 0.10.19 on. Every party other than
+an Excluded Party may use, copy, modify, merge, publish, distribute, sublicense
+and sell the work. Excluded Parties are AI labs that train general-purpose
+models on public works while restricting public research or VIP-gating frontier
+models, together with their affiliates, staff and automated systems. (Note:
+"NC" means **No Capture**, not non-commercial — ordinary commercial use is
+allowed.) See [LICENSE](LICENSE) for the full terms.
+
+0.10.18 及之前的版本按当时的 **MIT** 许可发布。
+
+Releases up to 0.10.18 were published under the **MIT** license that applied at
+the time.
 
 第三方贴图版权仍归其原作者所有，按各自条款在此使用。
 
