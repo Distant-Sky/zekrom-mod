@@ -3,12 +3,13 @@
  Zekrom (捷克罗姆) — The Binding of Isaac: Repentance+
  Requires REPENTOGON.
 
- 0.10.15 lets the native Mom's Knife + Tech X throw and ring run.
+ 0.10.19 merges the 0.10.16-18 work with the portrait rollback, flicker claw
+ fallback, shot-speed override fix and CustomHealthAPI battery support.
 ================================================================================
 ]]
 
 local mod = RegisterMod("Zekrom", 1)
-mod.VERSION = "0.10.15"
+mod.VERSION = "0.10.19"
 
 -- ============================================================ constants
 local ZEKROM_NAME   = "Zekrom"
@@ -283,6 +284,8 @@ mod.clawSoundId = nil
 mod.cameraShootHeld = {}
 mod.trisagionMode = {}
 mod.bodyFrame     = {}
+mod.clawDrawnFrame = {}  -- [cid] = frame the swings were drawn by the player render
+mod.clawInWater   = {}   -- [cid] = last drawn pass was the flooded-room pass
 mod.renderDrawn   = {}
 mod.transitionBodyFrame = {}
 mod.bodyDrawnFrame = {}
@@ -986,7 +989,16 @@ function mod:OnEvaluateCache(player, flag)
         local x = self:GetSizeMod(player)
         local ss = safe(function() return player.ShotSpeed end) or 1.0
         if ss <= 0 then ss = 1.0 end
-        local mult = math.sqrt(ss) * (6 + x) / 6
+        local mult
+        -- Converting shot speed into attack is a claw rule. Once a native
+        -- attack item takes the claw over (Brimstone, Dr. Fetus, Spirit Sword,
+        -- Mom's Knife + Tech X, ...) its damage must not keep growing with
+        -- shot speed: the shot-speed factor is dropped for those players.
+        if self:HasClawOverride(player) then
+            mult = (6 + x) / 6
+        else
+            mult = math.sqrt(ss) * (6 + x) / 6
+        end
 
         local cur = player.Damage or 3.5
         local storedBase = baseSet.damage
@@ -1423,13 +1435,30 @@ function mod:Details(p,anim,now,pos,scale,mega)
     end
 end
 
-function mod:MouthShot(p,v)
+-- Keep analog jitter near 45 degrees from alternating two cardinal poses.
+-- This affects only the sprite, never the actual shot vector.
+function mod:ChargeFacing(v, previous)
+    if not v or v:Length()<.01 then return previous end
+    if math.abs(math.abs(v.X)-math.abs(v.Y)) < .10*v:Length() then
+        local horizontal=v.X<0 and "Left" or "Right"
+        local vertical=v.Y<0 and "Up" or "Down"
+        if previous==horizontal or previous==vertical then return previous end
+    end
+    return dirName(v)
+end
+
+function mod:MouthShot(p)
     if not p or not self:IsZekrom(p) or not self:HasClawOverride(p) then return end
     local d=p:GetData()
     local t=Game():GetFrameCount()
-    if not d.zkFire or t-d.zkFire>5 or d.zkFire>t then d.zkOpen=t end
+    -- Projectiles only signal firing. Even a delayed projectile, a laser
+    -- segment or a returning ring cannot supply a new facing.
+    if not d.zkFire or t-d.zkFire>5 or d.zkFire>t then
+        d.zkDir=self:ChargeFacing(self:GetShootVector(p),d.zkDir)
+        if not d.zkDir then return end
+        d.zkFireDir,d.zkOpen,d.zkHeld=d.zkDir,t,nil
+    end
     d.zkFire=t
-    if v and v:Length()>.01 then d.zkDir=dirName(v) end
 end
 
 function mod:UpdateExpression(p)
@@ -1439,9 +1468,10 @@ function mod:UpdateExpression(p)
     d.zkPose=nil
     local key,now=cid(p),Game():GetFrameCount()
     if self:HasClawOverride(p) then
-        local v=self:GetCrosshairDir(p) or self:GetShootVector(p)
-        if v then d.zkDir=dirName(v) end
-        local dir=d.zkDir or "Down"
+        local v=self:GetShootVector(p)
+        d.zkDir=self:ChargeFacing(v,d.zkDir)
+        local dir=d.zkDir
+        if not dir then return end
         local q=safe(function()
             local w=p:GetWeapon(1)
             return w:GetCharge()/math.max(.001,w:GetMaxCharge())
@@ -1450,7 +1480,8 @@ function mod:UpdateExpression(p)
         if age>=0 and age<6 then
             -- The original directional Charge cells 0..9 contain the open jaw.
             local elapsed=math.max(0,now-(d.zkOpen or now))
-            d.zkPose={"Head"..dir.."Charge",elapsed%10}
+            if elapsed>=6 and age<=1 and v then d.zkFireDir=dir end -- sustained, steerable shot
+            d.zkPose={"Head"..(d.zkFireDir or dir).."Charge",math.min(9,elapsed)}
         elseif v or q>0 then
             d.zkHeld=d.zkHeld or now
             local progress=q>0 and q or (now-d.zkHeld)/math.max(4,3*(p.MaxFireDelay+1))
@@ -1458,15 +1489,16 @@ function mod:UpdateExpression(p)
         else d.zkHeld=nil end
         return
     end
-    d.zkFire,d.zkHeld=nil,nil
+    d.zkFire,d.zkHeld,d.zkFireDir,d.zkDir=nil,nil,nil,nil
     local eye=self.curseEye[key]
     local state=eye or (not self.curseEyeQueue[key] and self.choc[key])
-    if not state or not state.start or not state.dir then return end
+    if not state or not state.start or not state.dir then d.zkLiftDir=nil; return end
     local t=self:GetChocolateT(p)
     if t>=30 then return end
     local duration=eye and math.max(1,math.floor(2/t*60)) or 2*math.max(1,math.floor(75/t))
     local f=math.max(0,math.min(1,(now-state.start)/duration))
-    d.zkPose={"Lift"..dirName(state.dir),math.floor(f*11),f==1}
+    d.zkLiftDir=self:ChargeFacing(state.dir,d.zkLiftDir) or dirName(state.dir)
+    d.zkPose={"Lift"..d.zkLiftDir,math.floor(f*11),f==1}
 end
 
 function mod:Expression(p,name,frame,now)
@@ -2831,7 +2863,7 @@ function mod:OnFireTear(tear)
         end
     end
     if not self:IsZekrom(player) then return end
-    if tear.Variant == (TearVariant.FETUS or 50) then self:MouthShot(player,tear.Velocity) end
+    if tear.Variant == (TearVariant.FETUS or 50) then self:MouthShot(player) end
     -- It Hurts (c560) fires a ring of tears when the player is hit. Those are a
     -- real attack rather than the suppressed native tear stream, so let them
     -- through for a couple of frames after the hit.
@@ -3287,13 +3319,15 @@ function mod:OnUseItem(itemId, _, player)
     end
     if not boltId then self:ResolveTypes() end
     if not boltId or itemId ~= boltId then return nil end
+    if getActiveItem(player, ActiveSlot.SLOT_POCKET) == boltId then player:GetData().zkVoltRemainder = nil end
     self:UseFusionBolt(player)
 
     -- Short casting animation (old mod: Head<dir>Charge for 10 frames).
     local now = (Game() and Game():GetFrameCount()) or 0
     local cidv = cid(player)
     local dir = safe(function() return player:GetFireDirection() end)
-    local name = ({ [Direction.LEFT] = "Left", [Direction.UP] = "Up",
+    local aim = self:GetShootVector(player)
+    local name = (aim and dirName(aim)) or ({ [Direction.LEFT] = "Left", [Direction.UP] = "Up",
                     [Direction.RIGHT] = "Right", [Direction.DOWN] = "Down" })[dir] or "Down"
     self.attackAnim[cidv] = "Charge"
     self.attackStart[cidv] = now
@@ -3334,6 +3368,66 @@ function mod:BatteryValue(pickup)
     end
     value = tonumber(value)
     if value and value > 0 and value % 1 == 0 then return value end
+end
+
+-- A pickup registered through CustomHealthAPI (Fiend Folio and mods built on
+-- it) is a battery when its definition says IsBattery. Such a definition only
+-- carries CanCollect/OnCollect - no numeric charge value. While the main active
+-- can still take charge the source mod's own collection handles the pickup
+-- (its effect and its charge both apply natively). Once the main active is
+-- full the source refuses to collect it, so Zekrom settles the pickup itself:
+-- drain the active bar, let the source's OnCollect run once against the empty
+-- bar, read back the charge the source granted, restore the bar and convert
+-- that measured charge into Zekrom energy. The source's own effects (counters,
+-- spawns, sounds) still run exactly once.
+function mod:ChapiBatteryDef(pickup)
+    local chapi = rawget(_G, "CustomHealthAPI")
+    if type(chapi) ~= "table" then return nil end
+    local lib = chapi.Library
+    if type(lib) ~= "table" or type(lib.GetPickupDefinition) ~= "function" then return nil end
+    local def = safe(lib.GetPickupDefinition, pickup.Variant, pickup.SubType)
+    if type(def) ~= "table" or not def.IsBattery then return nil end
+    return def
+end
+
+function mod:MeasureModBatteryCharge(player, pickup, def)
+    if type(def.OnCollect) ~= "function" then return 0 end
+    local slot = ActiveSlot and ActiveSlot.SLOT_PRIMARY or 0
+    local before = self:GetActiveTotal(player, 0)
+    safe(function() player:SetActiveCharge(0, slot) end)
+    local drained = self:GetActiveTotal(player, 0)
+    safe(function() def.OnCollect(player, pickup) end)
+    local gained = self:GetActiveTotal(player, 0) - drained
+    -- Put the bar back the way it was; only what the source granted converts.
+    safe(function() player:SetActiveCharge(before, slot) end)
+    if gained < 0 then gained = 0 end
+    return gained
+end
+
+function mod:CollectModBattery(pickup, player, def)
+    if self:CanActiveAcceptCharge(player) then return nil end
+    local data = pickup:GetData()
+    local sprite = pickup:GetSprite()
+    if data.zkCollected or sprite:IsPlaying("Collect") or sprite:IsFinished("Collect") then return true end
+    if pickup.Wait > 0 then return true end
+    if pickup:IsShopItem() then
+        local price = pickup.Price
+        if price > 0 then
+            if player:GetNumCoins() < price then return true end
+            player:AddCoins(-price)
+        elseif price ~= 0 and price ~= -1000 then
+            return nil
+        end
+    end
+    local gained = self:MeasureModBatteryCharge(player, pickup, def)
+    data.zkCollected = Game():GetFrameCount()
+    safe(function() pickup.Touched = true end)
+    pickup.EntityCollisionClass = EntityCollisionClass.ENTCOLL_NONE
+    pickup.Velocity = Vector.Zero
+    pickup:PlayPickupSound()
+    sprite:Play("Collect", true)
+    if gained > 0 then self:AddEnergy(player, gained) end
+    return true
 end
 
 -- Reconcile purchases after the engine has charged the active and handled Restock.
@@ -3419,12 +3513,17 @@ function mod:OnPrePickupCollision(pickup, collider)
     local chargedKey = pickup.Variant == PickupVariant.PICKUP_KEY
         and pickup.SubType == (KeySubType.KEY_CHARGED or 4)
     local value = chargedKey and 6 or self:BatteryValue(pickup)
-    if not chargedKey and (value or pickup.Variant == PICKUP_BATTERY)
+    local chapi = nil
+    if not chargedKey and not value then chapi = self:ChapiBatteryDef(pickup) end
+    if not chargedKey and (value or pickup.Variant == PICKUP_BATTERY or chapi)
         and not self:CanActiveAcceptCharge(player) and self:GetEnergy(player) >= self:GetEnergyCap(player) then
         if pickup:IsShopItem() then return true end
         -- Preserve native push physics, but skip collection.
         return false
     end
+    -- Other mods' batteries: native collection while the active has room,
+    -- Zekrom's conversion once it is full.
+    if chapi then return self:CollectModBattery(pickup, player, chapi) end
     -- Unknown pickups retain their own mod's collection logic.
     if not value then return nil end
     return self:CollectChargePickup(pickup, player, value, chargedKey)
@@ -3740,6 +3839,55 @@ function mod:OnPrePlayerAddHearts(player, amount, addHealthType, optionalArg)
     return nil
 end
 
+-- Separate timed points from normal Volt bars. Never route them through energy.
+function mod:ChargePocketFromDamage(player, damage)
+    local slot = ActiveSlot and ActiveSlot.SLOT_POCKET or 2
+    local data = player:GetData()
+    if boltId <= 0 or getActiveItem(player, slot) ~= boltId then
+        data.zkVoltRemainder = nil
+        return
+    end
+    local current = player:GetActiveCharge(slot)
+    if current >= 600 then data.zkVoltRemainder = nil; return end
+    local total = (data.zkVoltRemainder or 0) + damage
+    local points = math.floor(total / 2)
+    local target = math.min(600, current + points)
+    data.zkVoltRemainder = target < 600 and (total - points * 2) or nil
+    if target > current then player:SetActiveCharge(target, slot) end
+end
+
+function mod:PreparePocketDamage(ent, src, amount, flags)
+    ent:GetData().zkBoltHit = nil
+    if not src or (flags & DamageFlag.DAMAGE_FAKE) ~= 0 then return end
+    local owner = src
+    for i=1,4 do
+        if not owner then return end
+        local player = owner:ToPlayer()
+        if player then
+            if not self:IsZekrom(player) or not player:HasCollectible(ID_VOLT) then return end
+            local hp = ent.HitPoints
+            if hp <= 0 then return end
+            if ModCallbacks.MC_POST_ENTITY_TAKE_DMG then
+                -- Wait for a confirmed hit so cancelled damage cannot charge the bolt.
+                ent:GetData().zkBoltHit = {player=player, hp=hp, source=GetPtrHash(src)}
+            else
+                self:ChargePocketFromDamage(player, math.min(amount, hp))
+            end
+            return
+        end
+        owner = owner.SpawnerEntity or owner.Parent
+    end
+end
+
+function mod:FinishPocketDamage(ent, amount, flags, source)
+    local data = ent:GetData()
+    local hit = data.zkBoltHit
+    if not hit then return end
+    data.zkBoltHit = nil
+    if amount <= 0 or not source or not source.Entity or GetPtrHash(source.Entity) ~= hit.source then return end
+    self:ChargePocketFromDamage(hit.player, math.min(amount, hit.hp))
+end
+
 function mod:OnEntityTakeDmg(ent, amount, flags, source, countdown)
     if self:EndingGuardActive() then return nil end
     if not ent or not amount or amount <= 0 then return nil end
@@ -3760,6 +3908,7 @@ function mod:OnEntityTakeDmg(ent, amount, flags, source, countdown)
     if not safe(function() return ent:IsActiveEnemy(false) end) then return nil end
     local src = safe(function() return source and source.Entity end)
     if not src then src = safe(function() return source and source:GetEntity() end) end
+    self:PreparePocketDamage(ent, src, amount, flags)
     local player = src and safe(function() return src:ToPlayer() end)
     if not player or not self:IsZekrom(player) then return nil end
     if not safe(function() return player:HasCollectible(ID_VOLT) end) then return nil end
@@ -3802,6 +3951,9 @@ end
 
 function mod:IsShootHeld(player)
     if not player then return false end
+    if self:HasCrosshair(player) or safe(function() return player:HasCollectible(465) end) then
+        return self:GetShootVector(player) ~= nil
+    end
     local ci = safe(function() return player.ControllerIndex end) or 0
     local actions = {
         ButtonAction.ACTION_SHOOTLEFT,
@@ -3816,6 +3968,19 @@ function mod:IsShootHeld(player)
 end
 
 function mod:GetShootVector(player)
+    if safe(function() return player:HasCollectible(394) end) then
+        return self:GetCrosshairDir(player)
+    end
+    if safe(function() return player:HasCollectible(465) end) then
+        -- Read the stick before converting digital buttons to eight directions.
+        -- Engine vectors are already in room space. Ignore resting stick drift.
+        local raw=safe(function() return player:GetShootingInput() end)
+        if raw and raw:Length()>.1 then return raw:Normalized() end
+        if not raw then
+            local aim=safe(function() return player:GetAimDirection() end)
+            if aim and aim:Length()>.1 then return aim:Normalized() end
+        end
+    end
     local actionDirs = {
         { ButtonAction.ACTION_SHOOTLEFT, Vector(-1, 0) },
         { ButtonAction.ACTION_SHOOTRIGHT, Vector(1, 0) },
@@ -4435,25 +4600,29 @@ end
 function mod:GetCrosshairDir(player)
     if not self:HasCrosshair(player) then return nil end
 
-    -- Marked's crosshair is an EffectVariant.TARGET entity, and it is the only
-    -- valid aim source while the item is held. The mouse used to be a fallback,
-    -- but that made the claw fire before the crosshair marker had spawned (and
-    -- keep firing when Marked's marker was temporarily absent), so the player
-    -- could never tell where the attack would go. Returning nil here means "no
-    -- aim yet"; every caller already treats nil as "do not attack".
+    -- Use the actual marker position, including when the stick is at rest.
+    -- Never borrow another player's marker in co-op.
     local targetVariant = (EffectVariant and EffectVariant.TARGET) or 30
+    local orphan, count = nil, 0
     for _, ent in ipairs(self:GetCachedRoomEntities()) do
-        if ent and ent:Exists() and ent.Type == EntityType.ENTITY_EFFECT
-            and safe(function() return ent.Variant end) == targetVariant then
-            local d = ent.Position - player.Position
-            if d:Length() >= 0.01 then
-                d = d:Normalized()
-                return d
+        if ent and ent:Exists() and ent.Type == EntityType.ENTITY_EFFECT and ent.Variant == targetVariant then
+            local owner=ent.Parent or ent.SpawnerEntity
+            local delta=ent.Position-player.Position
+            if owner and GetPtrHash(owner)==GetPtrHash(player) then
+                return delta:Length()>=.01 and delta:Normalized() or nil
+            elseif not owner then
+                orphan,count=delta,count+1
             end
         end
     end
-
-    return nil
+    if count==1 and orphan:Length()>=.01 and Game():GetNumPlayers()==1 then return orphan:Normalized() end
+    -- Some target effects have no owner link. The native aim belongs to this
+    -- player, unlike an arbitrary room target. Require active firing.
+    local firing=safe(function() return player:GetFireDirection() end)
+    if firing and firing~=Direction.NO_DIRECTION then
+        local aim=safe(function() return player:GetAimDirection() end)
+        if aim and aim:Length()>.01 then return aim:Normalized() end
+    end
 end
 
 function mod:UpdateNormalClaw(player, forcedDir, forcedMult)
@@ -4463,18 +4632,7 @@ function mod:UpdateNormalClaw(player, forcedDir, forcedMult)
     if self.momKnifeMode[key] then return end
     if safe(function() return player:IsDead() end) then return end
     if self:IsFeared(player) then return end
-    local dir = forcedDir
-    -- While Marked is held the claw must wait for the crosshair marker: falling
-    -- back to GetShootVector here fired the claw before the target effect had
-    -- spawned, which is exactly the "attacks before the marker appears" bug.
-    if not dir then
-        if self:HasCrosshair(player) then
-            dir = self:GetCrosshairDir(player)
-            if not dir then return end
-        else
-            dir = self:GetShootVector(player)
-        end
-    end
+    local dir = forcedDir or self:GetShootVector(player)
     if not dir then return end
 
     local frame = (Game() and Game():GetFrameCount()) or 0
@@ -4539,6 +4697,7 @@ function mod:UpdateNormalClaw(player, forcedDir, forcedMult)
     self:TryMomsEye(player, dir)
     self:TryEyeTumor(player)
     self:FireFoundSoulClaws(player, dir, count, false, damageMult)
+    self.attackDir[key] = dirName(dir) -- extra swings do not steer the body
     if not forcedMult then
         self.clawNextFire[key] = frame + self:GetClawAttackDelay(player)
     end
@@ -4639,17 +4798,7 @@ function mod:UpdateMomKnifeClaw(player, forcedDir, forcedMult)
     if not self.momKnifeMode[key] then return end
     if safe(function() return player:IsDead() end) then return end
     if self:IsFeared(player) then return end
-    local dir = forcedDir
-    -- Same rule as UpdateNormalClaw: with Marked equipped, wait for the crosshair
-    -- marker instead of falling back to the raw shoot vector.
-    if not dir then
-        if self:HasCrosshair(player) then
-            dir = self:GetCrosshairDir(player)
-            if not dir then return end
-        else
-            dir = self:GetShootVector(player)
-        end
-    end
+    local dir = forcedDir or self:GetShootVector(player)
     if not dir then return end
     local frame = (Game() and Game():GetFrameCount()) or 0
     if not forcedMult and frame < (self.clawNextFire[key] or 0) then return end
@@ -4688,6 +4837,7 @@ function mod:UpdateMomKnifeClaw(player, forcedDir, forcedMult)
     self:TryMomsEye(player, dir)
     self:TryEyeTumor(player)
     self:FireFoundSoulClaws(player, dir, count, true, damageMult)
+    self.attackDir[key] = dirName(dir) -- extra swings do not steer the body
     if not forcedMult then
         local delay = math.max(1, math.floor(player.MaxFireDelay or 10))
         self.clawNextFire[key] = frame + delay
@@ -5118,8 +5268,7 @@ end
 
 -- ============================================================ cosmetics
 -- Items must never change Zekrom's appearance. Cancel vanilla item costumes;
--- the permanent mod costume (modcostume in players.xml) is not an item and is
--- left alone.
+-- DrawBody provides the visible body.
 function mod:OnPreAddCostume(itemConfig, player)
     if player and self:IsZekrom(player) and itemConfig then
         -- Only Zekrom uses the separately rendered giant sprite, and it is
@@ -5417,6 +5566,8 @@ function mod:OnGameStarted(isContinued)
     self.drawSprites = {}
     self.currentAnim = {}
     self.bodyFrame = {}
+    self.clawDrawnFrame = {}
+    self.clawInWater = {}
     self.renderDrawn = {}
     self.transitionBodyFrame = {}
     self.bodyDrawnFrame = {}
@@ -5490,6 +5641,11 @@ function mod:OnPlayerRender(player, offset)
     -- In a flooded room the claw gets a second, watery-tinted copy of itself
     -- (the reflection filter) drawn right on top; same shape, same place.
     if rm == 3 then self:DrawClaws(player, true) end
+    -- Remember that the swings were already drawn this frame: the hurt flicker
+    -- skips this whole callback, and the post-render pass draws the claws then.
+    local frame = safe(function() return game:GetFrameCount() end) or 0
+    self.clawDrawnFrame[cid(player)] = frame
+    self.clawInWater[cid(player)] = (rm == 3)
     self:RenderShield(player)
 
     -- Mirror world: never flip the character sprite, no extra reflection copy.
@@ -5632,6 +5788,10 @@ function mod:DrawBody(player, inWater)
         local life = self.attackLife[key] or 12
         local elapsed = now - (self.attackStart[key] or now)
         frame = math.min(frames - 1, math.floor(elapsed / life * frames))
+    elseif panim and panim:match("^Head%a+Charge") then
+        -- Do not re-import a native head overlay driven by movement.
+        local facing=player:GetData().zkDir or player:GetData().zkLiftDir
+        anim,frame="Head"..(facing or "Down"),0
     elseif panim and HAVE_ANIM[panim] then
         anim, frame = panim, pframe
     end
@@ -5724,6 +5884,28 @@ function mod:DrawEnergyMeter(meter, x, y, maxWidth)
     end
 end
 
+-- The hurt invincibility flicker skips MC_POST_PLAYER_RENDER entirely, so the
+-- mod's claw swings vanished together with the body on those frames. They are
+-- effects, not the character: if the player render never ran this frame, draw
+-- the pending swings from the post-render pass instead. The frame marker is
+-- only set by the player-render path, so a frame is never drawn twice.
+function mod:DrawClawsForSkippedPlayers()
+    local game = Game()
+    if not game then return end
+    local frame = safe(function() return game:GetFrameCount() end) or 0
+    local count = math.max(1, safe(function() return game:GetNumPlayers() end) or 1)
+    for i = 0, count - 1 do
+        local p = safe(function() return Isaac.GetPlayer(i) end)
+        if p and self:IsZekrom(p) and not safe(function() return p:IsDead() end) then
+            local key = cid(p)
+            if self.clawDrawnFrame[key] ~= frame then
+                self:DrawClaws(p, false)
+                if self.clawInWater[key] then self:DrawClaws(p, true) end
+            end
+        end
+    end
+end
+
 function mod:OnRenderHUD()
     if self:EndingGuardActive() then return end
     local game = Game()
@@ -5735,6 +5917,8 @@ function mod:OnRenderHUD()
     local hudStage = safe(function() return hudLevel:GetStage() end)
     if hudType == 0 or (hudStage and hudStage <= 0) then return end
     local count = math.max(1, safe(function() return game:GetNumPlayers() end) or 1)
+    -- Claws survive the hurt flicker; HUD and dead bodies are drawn afterwards.
+    self:DrawClawsForSkippedPlayers()
     -- Dead bodies are not rendered by the engine's player-render callback.
     for i = 0, count - 1 do
         local p = safe(function() return Isaac.GetPlayer(i) end)
@@ -5884,8 +6068,9 @@ function mod:OnLaserUpdate(laser)
     local spawner = safe(function() return laser.SpawnerEntity end)
     local player = spawner and safe(function() return spawner:ToPlayer() end)
     if not player or not self:IsZekrom(player) then return end
-    if laser.Variant~=LaserVariant.TRACTOR_BEAM and (laser.FrameCount<3 or not safe(function() return laser:IsCircleLaser() end)) then
-        self:MouthShot(player,Vector.FromAngle(laser.AngleDegrees))
+    local ring=safe(function() return laser:IsCircleLaser() end)
+    if laser.Variant~=LaserVariant.TRACTOR_BEAM and (laser.FrameCount<3 or not ring) then
+        self:MouthShot(player)
     end
     if safe(function() return player:HasCollectible(68) end) == true
         and not self:HasClawOverride(player) then
@@ -6448,7 +6633,7 @@ local EID_Zekrom_Descriptions = {
     [585] = { h = "add", t = "{{Player}} 黑龙：拾取时立刻用现有电能为其充能。" },
     [603] = { h = "add", t = "{{Player}} 黑龙：提升电能上限。" },
     [619] = { h = "rep", t = "{{Player}} 电能上限与获取翻倍；主主动的额外充能条同样翻倍。" },
-    [647] = { h = "add", t = "{{Player}} 黑龙：造成的伤害累积到一定值后转为电能。电能上限增加" },
+    [647] = { h = "add", t = "{{Player}} 黑龙：造成的伤害累积到一定值后转为电能。电能上限增加#每造成2点伤害，口袋Fusion Bolt额外恢复1点计时充能，溢出不转为电能" },
     [1000] = { h = "rep", t = "{{Player}} 向血量最高的敌人降下雷电，造成 {{Damage}} 8 倍伤害并施加虚弱。#每房间首次使用：改为对周围敌人释放电弧。" },
 }
 
@@ -6558,24 +6743,6 @@ if ModCallbacks.MC_POST_NIGHTMARE_SCENE_SHOW then
         elseif argDogma ~= nil then
             isDogma = argDogma
         end
-        mod.nightmareSleeper = nil
-        if not isDogma and mod:IsZekrom(Isaac.GetPlayer(0)) then
-            safe(function()
-                local sleeper = NightmareScene.GetPlayerExtraPortraitSprite()
-                if sleeper then
-                    sleeper:Load("gfx/ui/stage/zekrom_sleep.anm2", true)
-                    sleeper:Play("Sleep", true)
-                    if ModCallbacks.MC_POST_NIGHTMARE_SCENE_RENDER and sleeper:IsLoaded() then
-                        -- Hide only the extra portrait layer, keeping the scene's animation clock.
-                        local layer = sleeper:GetLayer(0)
-                        if layer then
-                            layer:SetVisible(false)
-                            mod.nightmareSleeper = true
-                        end
-                    end
-                end
-            end)
-        end
         local stage = safe(function() return Game():GetLevel():GetStage() end) or 0
         mod:Log("nightmare show arg1=" .. tostring(a) .. " arg2=" .. tostring(b)
             .. " dogma=" .. tostring(isDogma) .. " stage=" .. tostring(stage))
@@ -6594,23 +6761,8 @@ if ModCallbacks.MC_POST_NIGHTMARE_SCENE_SHOW then
         end
     end)
 end
-if ModCallbacks.MC_POST_NIGHTMARE_SCENE_RENDER then
-    mod:AddCallback(ModCallbacks.MC_POST_NIGHTMARE_SCENE_RENDER, function()
-        if not mod.nightmareSleeper then return end
-        local sleeper = NightmareScene.GetPlayerExtraPortraitSprite()
-        if not sleeper or sleeper:GetAnimation() ~= "Sleep" then return end
-        local layer = sleeper:GetLayer(0)
-        if not layer then return end
-        local offset = sleeper.Offset
-        local center = Vector(Isaac.GetScreenWidth() * .5, Isaac.GetScreenHeight() * .5)
-        sleeper.Offset = Vector(0, offset.Y)
-        layer:SetVisible(true)
-        local ok = pcall(sleeper.Render, sleeper, center, Vector.Zero, Vector.Zero)
-        sleeper.Offset = offset
-        layer:SetVisible(not ok)
-        if not ok then mod.nightmareSleeper = nil end
-    end)
-end
+-- The nightmare scene keeps the engine's own sleeping portrait: the mod only
+-- reacts to the scene (ending guard), it never swaps the portrait sprite.
 if ModCallbacks.MC_POST_GAME_END then
     mod:AddCallback(ModCallbacks.MC_POST_GAME_END, function(_, isGameOver)
         if not isGameOver then
@@ -6672,7 +6824,7 @@ if ModCallbacks.MC_POST_ENTITY_TAKE_DMG then
 end
 if ModCallbacks.MC_POST_BOMB_INIT then
     mod:AddCallback(ModCallbacks.MC_POST_BOMB_INIT,function(_,b)
-        if b.SpawnerEntity and b.Velocity:Length()>0.01 then mod:MouthShot(b.SpawnerEntity:ToPlayer(),b.Velocity) end
+        if b.SpawnerEntity and b.Velocity:Length()>0.01 then mod:MouthShot(b.SpawnerEntity:ToPlayer()) end
     end)
 end
 mod:AddCallback(ModCallbacks.MC_PRE_PLAYER_UPDATE, function(_, player)
@@ -6691,6 +6843,7 @@ mod:AddCallback(ModCallbacks.MC_POST_NEW_ROOM, function()
             local d=p:GetData()
             d.zkSwings = nil
             d.zkHits,d.zkPose,d.zkFire,d.zkHeld=nil,nil,nil,nil
+            d.zkFireDir,d.zkLiftDir,d.zkDir,d.zkOpen=nil,nil,nil,nil
         end
     end
 end)
@@ -6721,6 +6874,9 @@ if ModCallbacks.MC_POST_PICKUP_SHOP_PURCHASE then
 end
 mod:AddCallback(ModCallbacks.MC_PRE_PICKUP_COLLISION, function(_, pickup, collider, low) return mod:OnPrePickupCollision(pickup, collider, low) end)
 mod:AddCallback(ModCallbacks.MC_POST_ENTITY_KILL, function(_, ent) mod:OnEntityKill(ent) end)
+if ModCallbacks.MC_POST_ENTITY_TAKE_DMG then
+    mod:AddCallback(ModCallbacks.MC_POST_ENTITY_TAKE_DMG, mod.FinishPocketDamage)
+end
 mod:AddCallback(ModCallbacks.MC_ENTITY_TAKE_DMG, function(_, ent, amount, flags, source, countdown) return mod:OnEntityTakeDmg(ent, amount, flags, source, countdown) end)
 mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function() mod:OnPostUpdate() end)
 mod:AddCallback(ModCallbacks.MC_POST_RENDER, function() mod:OnRenderHUD() end)

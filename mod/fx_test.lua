@@ -4,7 +4,7 @@ local function part(a,b)
  local i=assert(src:find(a,1,true))
  return src:sub(i,assert(src:find(b,i,true))-1)
 end
-mod={boltFirstUsed={},boltRoomIdx={},boltLadderActive={}}
+mod={boltFirstUsed={},boltRoomIdx={},boltLadderActive={},clawDrawnFrame={},clawInWater={}}
 function safe(fn,...) local ok,a=pcall(fn,...); if ok then return a end return nil end
 function cid(p)return p.id end
 function mod:Log() end
@@ -278,6 +278,45 @@ for _,mirror in ipairs({false,true}) do
  end
 end
 print("Mirror aim mock OK: hit direction, pose and effect share the room-space aim")
+
+-- Hurt flicker: the engine skips MC_POST_PLAYER_RENDER on the flicker frames.
+-- The claw is an effect, so the post-render pass must still draw it - and only
+-- on frames where the player-render path did not already run.
+mod.clawDrawnFrame, mod.clawInWater = {}, {}
+assert(load(part("function mod:DrawClawsForSkippedPlayers", "function mod:OnRenderHUD")))()
+Isaac.GetPlayer = function() return p end
+function g:GetNumPlayers() return 1 end
+g.frame = 1000
+p.Position = origin
+p:GetData().zkSwings = nil
+mod:SpawnSwing(p, Vector(1,0), 103, origin)
+draws = {}
+render(1)
+assert(#draws == 2 and draws[1].body and draws[2].name == "Swing")
+mod:DrawClawsForSkippedPlayers()
+assert(#draws == 2, "post-render pass must not redraw a claw the player render already drew")
+g.frame = 1001
+draws = {}
+mod:DrawClawsForSkippedPlayers()
+assert(#draws == 1 and draws[1].name == "Swing"
+    and draws[1].sprite.sheet == "gfx/effects/zekrom_flux.anm2")
+g.frame = 1002
+draws = {}
+render(3)
+assert(#draws == 3 and draws[2].name == "Swing" and draws[3].name == "Swing")
+mod:DrawClawsForSkippedPlayers()
+assert(#draws == 3)
+g.frame = 1003
+draws = {}
+mod:DrawClawsForSkippedPlayers()
+assert(#draws == 2 and draws[1].name == "Swing" and draws[2].name == "Swing")
+assert(near(draws[1].alpha, draws[2].alpha / .35))
+g.frame = 1007
+draws = {}
+mod:DrawClawsForSkippedPlayers()
+assert(#draws == 0 and #p:GetData().zkSwings == 0)
+p:GetData().zkSwings = nil
+print("Flicker claw mock OK: claws survive player-render-skipped frames, once per frame")
 
 -- Giant form: ordinary animations drawn from the 2x HD atlas.
 local xml=assert(io.open('resources/gfx/characters/zekrom_body_hd.anm2')):read('a')
@@ -587,7 +626,123 @@ do
     print("Mom's Knife + Tech X mock OK: native throw yields claw, knife alone keeps DoT claw")
 end
 
--- The nightmare portrait must stay centered after a change of resolution.
+-- A native attack takeover (claw override) drops the shot-speed -> attack
+-- conversion: shot speed must not keep inflating a Brimstone / Dr. Fetus /
+-- Spirit Sword / Mom's Knife + Tech X damage through the claw formula.
+do
+    CacheFlag = { CACHE_SIZE=1, CACHE_DAMAGE=2, CACHE_FIREDELAY=3, CACHE_RANGE=4,
+        CACHE_SPEED=5, CACHE_SHOTSPEED=6, CACHE_LUCK=7, CACHE_FLYING=8 }
+    assert(load(part("function mod:GetSize", "function mod:ApplyInitialSize")
+        .. part("function mod:GetBulbStacks", "function mod:OnEvaluateCache")
+        .. part("function mod:OnEvaluateCache", "local DIRECTION_VECTOR")))()
+    local over = false
+    mod.statBase, mod.statApplied, mod.sizeMod, mod.energy = {}, {}, {[711]=1}, {}
+    function mod:HasClawOverride() return over end
+    function mod:GetBatteryCharge() return 0 end
+    function mod:GetEnergy() return 0 end
+    local fight = { id=711, Damage=3.5, ShotSpeed=4, items={} }
+    fight.SpriteScale = Vector(1,1)
+    function fight:HasCollectible(id) return self.items[id] == true end
+    mod:OnEvaluateCache(fight, CacheFlag.CACHE_DAMAGE)
+    assert(near(fight.Damage, 3.5 * math.sqrt(4) * 7/6 * 0.8))
+    over = true
+    fight.items[52] = true
+    fight.Damage = 3.5
+    mod:OnEvaluateCache(fight, CacheFlag.CACHE_DAMAGE)
+    assert(near(fight.Damage, 3.5 * 7/6 * 0.8))
+    fight.ShotSpeed = 16
+    fight.Damage = 3.5
+    mod:OnEvaluateCache(fight, CacheFlag.CACHE_DAMAGE)
+    assert(near(fight.Damage, 3.5 * 7/6 * 0.8))
+    print("Damage cache mock OK: shot-speed conversion dropped while the claw is overridden")
+end
+
+-- Other mods' batteries registered through CustomHealthAPI carry no numeric
+-- value: with a full active Zekrom measures what the source's OnCollect grants
+-- and converts it to energy, while the source effect still runs exactly once.
+do
+    assert(load(part("function mod:AddEnergy(player, amount)", "-- Base max charge") ..
+        part("function mod:CanActiveAcceptCharge", "function mod:IsOneShotActive") ..
+        part("function mod:AddChargeGain", "function mod:GrantRoomClearCharge") ..
+        part("mod.batteryValues =", "function mod:ConvertChargeOverflow")))()
+    PICKUP_BATTERY = 90
+    PickupVariant = PickupVariant or {}
+    PickupVariant.PICKUP_KEY = 30
+    EntityCollisionClass = EntityCollisionClass or { ENTCOLL_NONE = 0 }
+    local hero = { id=444, charge=6, cap=6, coins=10, items={}, bonus=0, data={} }
+    function hero:GetData() return self.data end
+    function hero:ToPlayer() return self end
+    function hero:GetActiveCharge() return self.charge end
+    function hero:SetActiveCharge(n) self.charge = n end
+    function hero:HasCollectible(id) return self.items[id] == true end
+    function hero:GetNumCoins() return self.coins end
+    function hero:AddCoins(n) self.coins = self.coins + n end
+    function mod:IsZekrom(who) return who == hero end
+    function mod:EndingGuardActive() return false end
+    function mod:GetMainActive(who) return who.cap > 0 and 123 or 0 end
+    function mod:GetActiveTotal(who) return who.charge end
+    function mod:GetActiveTotalMax(who) return who.cap end
+    function mod:GetEnergy(who) return self.energy[who.id] or 0 end
+    function mod:GetEnergyCap() return 48 end
+    function mod:HasBirthright() return false end
+    function mod:QueueBulbRefresh() end
+    mod.energy = {}
+
+    local collected = 0
+    local function sourceEffect(player, pickup)
+        collected = collected + 1
+        player:SetActiveCharge(math.min(player.cap, player:GetActiveCharge() + 6))
+    end
+    local def = { IsBattery=true, OnCollect=sourceEffect }
+    _G.CustomHealthAPI = { Library = { GetPickupDefinition = function(variant, subtype)
+        if variant == 1007 and subtype == 0 then return def end
+    end } }
+    local function drop(variant, subtype)
+        local pickup = { Variant=variant, SubType=subtype or 0, Price=0, Wait=0,
+            data={}, EntityCollisionClass=4, Touched=false }
+        function pickup:GetData() return self.data end
+        function pickup:GetSprite() return self end
+        function pickup:IsPlaying(name) return self.playing == name end
+        function pickup:IsFinished() return false end
+        function pickup:Play(name) self.playing = name end
+        function pickup:IsShopItem() return self.shop == true end
+        function pickup:PlayPickupSound() end
+        return pickup
+    end
+
+    -- Full active bar: Zekrom drains, lets the source effect grant its 6,
+    -- restores the bar and credits the measured 6 to energy.
+    local battery = drop(1007, 0)
+    assert(mod:OnPrePickupCollision(battery, hero) == true)
+    assert(collected == 1 and hero.charge == 6 and mod.energy[444] == 6)
+    assert(battery.data.zkCollected and battery.playing == "Collect"
+        and battery.EntityCollisionClass == EntityCollisionClass.ENTCOLL_NONE)
+    -- Same pickup colliding again: no second collection, no second effect.
+    assert(mod:OnPrePickupCollision(battery, hero) == true)
+    assert(collected == 1 and mod.energy[444] == 6)
+    -- Full energy too: the pickup is not consumed (push physics stay).
+    mod.energy[444] = 48
+    local left = drop(1007, 0)
+    assert(mod:OnPrePickupCollision(left, hero) == false)
+    assert(collected == 1 and not left.data.zkCollected and left.playing == nil)
+    -- Active bar has room: the source mod collects natively, the mod stays out.
+    mod.energy[444] = 0
+    hero.charge = 2
+    local native = drop(1007, 0)
+    assert(mod:OnPrePickupCollision(native, hero) == nil)
+    assert(collected == 1 and hero.charge == 2 and not native.data.zkCollected)
+    -- A declared Zekrom value still takes the ordinary charge path.
+    hero.charge = 6
+    local declared = drop(1008, 0)
+    declared.data.ZekromBatteryValue = 4
+    assert(mod:OnPrePickupCollision(declared, hero) == true)
+    assert(collected == 1 and hero.charge == 6 and mod.energy[444] == 4)
+    _G.CustomHealthAPI = nil
+    print("Mod battery mock OK: measured value, source effect once, native fallback, declared value")
+end
+
+-- The nightmare scene keeps the engine's own sleeping portrait: the mod only
+-- listens to the scene for its ending guard, it never swaps the portrait.
 do
     local hooks = {}
     ModCallbacks.MC_POST_NIGHTMARE_SCENE_SHOW = 1103
@@ -596,33 +751,121 @@ do
     local actor = {}
     function mod:IsZekrom(who) return who == actor end
     Isaac.GetPlayer = function() return actor end
-    local width = 640
-    Isaac.GetScreenWidth = function() return width end
-    Isaac.GetScreenHeight = function() return 360 end
-    local sleeper = {Offset=Vector(-33,5)}
-    function sleeper:Load(path) self.path=path end
-    function sleeper:IsLoaded() return true end
-    function sleeper:Play(name) self.name=name end
-    function sleeper:GetAnimation() return self.name end
-    function sleeper:GetLayer(id) if id==0 then return self end end
-    function sleeper:SetVisible(value) self.visible=value end
-    function sleeper:Render(pos)
-        assert(self.visible)
-        self.output=pos+self.Offset
-    end
-    NightmareScene={GetPlayerExtraPortraitSprite=function() return sleeper end}
+    local stage = 12
+    function g:GetStage() return stage end
+    function mod:EndingGuardActive() return false end
+    mod.pendingNightmareEnding = true
+    local portraitReads = 0
+    NightmareScene = {
+        IsDogmaNightmare = function() return false end,
+        GetPlayerExtraPortraitSprite = function() portraitReads = portraitReads + 1; return nil end,
+    }
     assert(load(part("if ModCallbacks.MC_POST_NIGHTMARE_SCENE_SHOW then",
         "if ModCallbacks.MC_POST_GAME_END then")))()
-    hooks[1103](mod,false)
-    assert(sleeper.visible==false)
-    for _,screenWidth in ipairs({480,640,853,960}) do
-        width=screenWidth
-        sleeper.Offset=Vector(screenWidth-600,5)
-        hooks[1102](mod)
-        assert(sleeper.output.X==width/2 and sleeper.output.Y==185)
-        assert(sleeper.visible==false and sleeper.Offset.X==screenWidth-600)
+    assert(hooks[1103] and hooks[1102] == nil, "no nightmare render hook may remain")
+    hooks[1103](mod, false)
+    assert(not mod.endingGuard and mod.pendingNightmareEnding == true)
+    stage = 13
+    mod.pendingNightmareEnding = nil
+    hooks[1103](mod, false)
+    assert(not mod.endingGuard, "stage-13 dream without a Beast death must not guard")
+    mod.pendingNightmareEnding = true
+    hooks[1103](mod, false)
+    assert(mod.endingGuard == "scene" and mod.pendingNightmareEnding == nil)
+    assert(portraitReads == 0, "the engine sleeping portrait must be left alone")
+    print("Nightmare guard mock OK: ending guard only, engine portrait untouched")
+end
+
+do
+    assert(load(part("local function dirName","-- The only grid types the claw may break")
+        ..part("function mod:ChargeFacing","function mod:Expression")
+        ..part("function mod:IsShootHeld","function mod:FireFamiliarClaws")
+        ..part("function mod:HasCrosshair","function mod:UpdateNormalClaw")))()
+    local data,targets={},{}
+    local z={id=107,Position=Vector(5,6),item=465,MaxFireDelay=9}
+    function z:GetData() return data end
+    function z:HasCollectible(id) return self.item==id end
+    function z:GetShootingInput() return self.raw end
+    function mod:GetCachedRoomEntities() return targets end
+    function mod:IsZekrom() return true end
+    function mod:HasClawOverride() return true end
+    held={}
+    for angle=0,359 do
+        local v=Vector(math.cos(math.rad(angle)),math.sin(math.rad(angle)))
+        z.raw=v*.7
+        local aim=mod:GetShootVector(z)
+        assert((aim-v):Length()<.0001 and mod:IsShootHeld(z))
     end
-    hooks[1103](mod,true)
-    assert(not mod.nightmareSleeper)
-    print("Nightmare centering OK")
+    z.raw=Vector(0,0)
+    assert(not mod:IsShootHeld(z))
+    z.item=394
+    local function marker(owner,x,y)
+        return {Parent=owner,Type=1000,Variant=30,Exists=function()return true end,Position=z.Position+Vector(x,y)}
+    end
+    targets={marker({id=19},3,4),marker(z,-5,12)}
+    assert((mod:GetShootVector(z)-Vector(-5/13,12/13)):Length()<.0001)
+    targets[2]=nil
+    assert(not mod:GetShootVector(z))
+    z.item=465
+    for name,v in pairs({Left=Vector(-1,0),Right=Vector(1,0),Up=Vector(0,-1),Down=Vector(0,1)}) do
+        g.frame=g.frame+10
+        z.raw=v
+        mod:UpdateExpression(z)
+        assert(data.zkPose[1]=="Puff"..name)
+        z.raw=Vector(0,0)
+        g.frame=g.frame+8 -- delayed release, outside the old two-frame window
+        for i=0,23 do
+            g.frame=g.frame+1
+            mod:MouthShot(z,Vector(math.cos(i),math.sin(i)))
+            mod:UpdateExpression(z)
+            assert(data.zkPose[1]=="Head"..name.."Charge" and data.zkPose[2]==math.min(i>10 and i-11 or i,9))
+            p.data.zkPose=data.zkPose
+            p.big=i%2==0
+            local anim=draw(({"WalkLeft","HeadRightChargeFull","WalkUp","WalkDown"})[1+i%4],0)
+            assert(anim=="Head"..name.."Charge",anim)
+            if i==10 then g.frame=g.frame+7 end -- separated secondary laser
+
+        end
+    end
+    assert(mod:ChargeFacing(Vector(.69,.71),"Right")=="Right")
+    assert(mod:ChargeFacing(Vector(.71,.69),"Down")=="Down")
+    assert(mod:ChargeFacing(Vector(-1,0),"Right")=="Left")
+    assert(not assert(io.open("content/players.xml")):read("a"):find("modcostume"))
+    print("360 stick angles, co-op Marked and four fixed beam releases OK")
+end
+
+do
+    assert(load([[local ID_VOLT,boltId=647,1000
+        local ActiveSlot={SLOT_POCKET=2}
+        local DamageFlag={DAMAGE_FAKE=1}
+        local ModCallbacks={MC_POST_ENTITY_TAKE_DMG=1006}
+        local function getActiveItem(p,s) assert(s==2); return p.item end
+    ]]..part("function mod:ChargePocketFromDamage","function mod:IsMirrorWorld")))()
+    local z={id=42,charge=30,item=1000,volt=true,data={}}
+    local e={HitPoints=100,data={}}
+    function z:GetData() return self.data end
+    e.GetData=z.GetData
+    function z:ToPlayer() return self end
+    function z:HasCollectible(id) return self.volt and id==647 end
+    function z:GetActiveCharge(s) assert(s==2);return self.charge end
+    function z:SetActiveCharge(n,s) assert(s==2);self.charge=n end
+    function e:IsActiveEnemy() return true end
+    function mod:EndingGuardActive() return false end
+    function mod:IsZekrom(p) return p==z end
+    function mod:AddChargeGain() error("unexpected bar gain") end
+    mod.voltDamage,mod.voltThreshold={},{}
+    local tear={id=43,SpawnerEntity=z,ToPlayer=function()end}
+    local function hit(n,src,cancel)
+        local ref={Entity=src or z}
+        mod:OnEntityTakeDmg(e,n,0,ref,0)
+        if not cancel then mod:FinishPocketDamage(e,n,0,ref) end
+    end
+    hit(1.5);hit(.5,tear);assert(z.charge==31)
+    hit(8,z,true);assert(z.charge==31)
+    z.charge=599;hit(11);assert(z.charge==600 and not z.data.zkVoltRemainder)
+    hit(3);z.charge=0;hit(1);assert(z.charge==0)
+    e.HitPoints=3;hit(80);assert(z.charge==2)
+    z.volt=false;hit(10);z.volt=true;z.item=123;hit(10)
+    assert(z.charge==2)
+    print("Pocket Volt OK: fractions, projectile, cancelled hit, cap, overkill, slot and item")
 end
